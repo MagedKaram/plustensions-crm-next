@@ -8,6 +8,7 @@ import type { DbTimestamp } from '@/lib/types';
 const allowedActions = new Set<ReminderAction>(['resend', 'snooze', 'paid']);
 const ACTION_CONFIRM_TIMEOUT_MS = 45000;
 const ACTION_CONFIRM_INTERVAL_MS = 750;
+const SNOOZE_MIN_AHEAD_MS = 6 * 24 * 60 * 60 * 1000 - 2 * 60 * 60 * 1000;
 
 type InvoiceActionState = {
   status: string | null;
@@ -78,10 +79,12 @@ function actionCompleted(
   }
 
   if (action === 'snooze') {
+    // n8n sets next_admin_reminder_at to the start of the Amsterdam day + 7 days: 6-7 days
+    // ahead (a bit less near midnight or across a DST change, hence the slack). A second
+    // Snooze on the same day writes the same value, so "moved forward" (next > before) would
+    // never become true; check the target instead. Prompt arming is < 25h ahead, so it never passes.
     const next = timeMs(after.next_admin_reminder_at) ?? 0;
-    const beforeNext = timeMs(before.next_admin_reminder_at) ?? 0;
-
-    return next > Date.now() && next > beforeNext;
+    return next > Date.now() + SNOOZE_MIN_AHEAD_MS;
   }
 
   return false;
@@ -181,13 +184,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Invoices saved without a customer e-mail (n8n v41) never got an e-mail or a
-    // payment link. Resend/Snooze cannot work for them; only Mark paid (and Delete).
-    if (before.no_email && action !== 'paid') {
+    // Invoices saved without a customer e-mail (n8n v41) have no e-mail address and no
+    // payment link, so Resend cannot work. Snooze and Mark paid do: Reminder v5 asks the
+    // owner in Telegram "paid or not?" for these invoices after the due date.
+    if (before.no_email && action === 'resend') {
       return NextResponse.json(
         {
           error:
-            'This invoice was saved without a customer email, so it has no payment link and no reminders. Only Mark paid or Delete are available.',
+            'This invoice was saved without a customer email, so a reminder cannot be sent. Use Snooze or Mark paid.',
         },
         { status: 409 },
       );
