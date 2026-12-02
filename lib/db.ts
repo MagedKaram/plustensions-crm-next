@@ -20,11 +20,13 @@ function getPool() {
     connectionString,
     max: 5,
     idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+    application_name: 'plustensions-crm',
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    global.__crmPool = pool;
-  }
+  // Cache the pool in every environment. Without this, production created a
+  // brand-new Pool (and connection) on every query.
+  global.__crmPool = pool;
 
   return pool;
 }

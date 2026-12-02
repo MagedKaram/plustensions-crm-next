@@ -1,0 +1,3831 @@
+{
+  "name": "Invoice - Email First + Paid Upfront + v40 Reviewed Organized",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "id": "9643e239-11e0-449e-b0f3-dccd824d32f0",
+      "name": "📥 Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -3136,
+        528
+      ],
+      "webhookId": "0cd0f4db-2c7a-4721-93b6-7b10984b5dee",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.message?.document || (Array.isArray($json.message?.photo) && $json.message.photo.length > 0) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ab005348-0584-4815-93b4-a95c64179223",
+      "name": "🔍 Has File?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1040,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const msg = $input.first().json.message;\nconst chatId = msg.chat.id;\nconst userId = msg.from.id;\nconst captionText = msg.caption || msg.text || '';\nconst emailMatch = captionText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i);\nconst captionEmail = emailMatch ? emailMatch[0] : null;\n\nlet fileId, fileName, mimeType, isImage, isPdf;\nif (msg.document) {\n  fileId = msg.document.file_id;\n  fileName = msg.document.file_name || ('invoice_' + Date.now());\n  mimeType = msg.document.mime_type || 'application/octet-stream';\n\n  const ext = (fileName.match(/\\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();\n  if (mimeType === 'application/octet-stream') {\n    if (ext === 'pdf') mimeType = 'application/pdf';\n    else if (ext === 'jpg' || ext === 'jpeg') mimeType = 'image/jpeg';\n    else if (ext === 'png') mimeType = 'image/png';\n    else if (ext === 'gif') mimeType = 'image/gif';\n    else if (ext === 'webp') mimeType = 'image/webp';\n  }\n\n  isPdf = mimeType === 'application/pdf' || /\\.pdf$/i.test(fileName);\n  isImage = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(mimeType);\n} else {\n  const photo = msg.photo[msg.photo.length - 1];\n  fileId = photo.file_id;\n  fileName = 'invoice_' + Date.now() + '.jpg';\n  mimeType = 'image/jpeg';\n  isImage = true;\n  isPdf = false;\n}\n\nconst supportedFile = isPdf || isImage;\nreturn [{ json: { chatId, userId, fileId, fileName, mimeType, isImage, isPdf, supportedFile, captionText, captionEmail } }];"
+      },
+      "id": "fbfa7712-4db7-44b2-994c-db1434b22c31",
+      "name": "💾 Get File Info",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -736,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/getFile' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "file_id",
+              "value": "={{ $json.fileId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "986db5b3-4087-4a05-abeb-974e1d056b30",
+      "name": "📡 Get File Path",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -144,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.telegram.org/file/bot' + $env.TELEGRAM_BOT_TOKEN + '/' + $json.result.file_path }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "0effdd12-59d1-472b-99fc-ea356a281705",
+      "name": "⬇️ Download File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        160,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const info = $('💾 Get File Info').first().json;\n\n// IMPORTANT:\n// In n8n binaryDataMode=database/separate, $input.first().binary.data.data may NOT contain\n// the real base64 bytes. Always read the binary as Buffer, then convert to base64.\nconst binaryBuffer = await this.helpers.getBinaryDataBuffer(0, 'data');\nif (!binaryBuffer || binaryBuffer.length === 0) {\n  throw new Error('No binary file data downloaded');\n}\n\nconst b64 = binaryBuffer.toString('base64');\n\n// Validate real PDF header before sending to OpenRouter.\n// This prevents the OpenRouter error:\n// messages.0.content.1.pdf.source.base64.data: The PDF specified was not valid.\nif (info.isPdf) {\n  const header = binaryBuffer.subarray(0, 5).toString('ascii');\n  if (header !== '%PDF-') {\n    throw new Error(\n      'Downloaded file is not a valid PDF. First bytes: ' +\n      binaryBuffer.subarray(0, 30).toString('utf8')\n    );\n  }\n}\n\nconst NL = String.fromCharCode(10);\nconst PROMPT = [\n  'You are a deterministic invoice data extraction engine.',\n  'You receive an invoice as a PDF document or an image. Read the visual layout carefully (tables, totals box, customer box).',\n  '',\n  'Return ONLY valid JSON. No markdown, no code fences, no explanation, no extra keys.',\n  'If a value is missing or not clearly visible, return null. Never hallucinate.',\n  '',\n  'Required JSON keys: customer_name, customer_address, customer_code, customer_email, customer_phone, customer_phone_source, all_visible_phones, all_visible_emails, invoice_number, invoice_date (YYYY-MM-DD), due_date (YYYY-MM-DD or null), currency, subtotal_excl_vat (number or null), vat_amount (number or null), discount_amount (number or null), total (number).',\n  '',\n  'CRITICAL: Do NOT calculate the final total if the invoice shows an explicit payable amount. Always extract the final payable amount directly.',\n  'customer_name: take it from the customer / billing box. Never use the supplier name (e.g. Plus Tensions, +tensions, or a bank-account name).',\n  'customer_address: full customer billing address from the customer / billing box, including street, postcode, city, and country if visible. Never use the supplier address. If not clearly visible, return null.',\n  'customer_code: value beside Klantcode / klantcode, else null.',\n  'customer_email: VERY IMPORTANT. Extract the customer email if it is visible anywhere in the customer/billing box, under the customer name, near customer address/contact details, or in the invoice body. The customer email can appear as a small green line inside the boxed customer area. Never use supplier email. If multiple emails are visible, choose the one that belongs to the customer; if uncertain return null.',\n  'PHONE LOCATION RULE: Page location is decisive. A phone number printed inside the bordered customer/billing box belongs to the customer. Return it as customer_phone even when the exact same number is also printed in the supplier header. Do not reject a customer-box number merely because it duplicates the supplier number.',\n  'customer_phone: First inspect the bordered customer/billing box and customer contact block. Extract the phone printed there. Look beside or below the customer email/address and labels such as Telefoon, Tel, Mobiel, Phone, Mobile, or WhatsApp. Preserve the visible country code and leading zero. Only return null when no phone is visible inside the customer area.',\n  'customer_phone_source: return \"customer_box\" when selected from the customer box, \"customer_contact_block\" when selected from another clear customer contact area, otherwise null.',\n  'all_visible_phones: return an array of objects for every clearly visible phone occurrence using exactly {\"number\":\"...\",\"location\":\"customer_box\"|\"supplier_header\"|\"other\"}. Include duplicated numbers as separate occurrences when they appear in separate locations. Return an empty array if none are visible.',\n  'all_visible_emails: return an array of every clearly visible email address in the invoice, even if you are not sure who owns it. If no email is visible, return an empty array.',\n  'invoice_number: value beside Factuurnummer / Factuur nummer. Return as string.',\n  'invoice_date: value beside Factuurdatum. Normalize to YYYY-MM-DD.',\n  'due_date: explicit due date normalized to YYYY-MM-DD. If only a term like \"binnen 14 dagen\" is shown, compute invoice_date + 14 days. Else null.',\n  'currency: if the invoice uses the euro sign, return EUR.',\n  'discount_amount: value beside korting / discount as a positive number, else null.',\n  'subtotal_excl_vat: the amount associated with \"Totaal factuurbedrag exclusief BTW\" / \"exclusief BTW\" / subtotal excluding VAT. This is before VAT and after discount. Do NOT use \"Te betalen\". Do NOT use the line-item table total.',\n  'vat_amount: amount beside BTW / BTW 21% / VAT.',\n  'total: the FINAL amount the customer must pay. Priority labels: 1) Te betalen 2) Factuurbedrag 3) Amount due 4) Total due 5) Payable amount. If \"Te betalen\" is visible, total MUST equal it. If \"Factuurbedrag\" appears after the VAT line, total MUST equal it. \"exclusief BTW\" is subtotal, never total. Never add VAT to \"Te betalen\" or \"Factuurbedrag\". Only compute total = subtotal_excl_vat + vat_amount when NO explicit payable amount exists.',\n  'Number normalization (European format): \"1.659,41\" means 1659.41 ; \"288,00\" means 288.00. Remove currency symbols, spaces, and thousands separators. Return monetary values as numbers, not strings.',\n  'Return only the JSON object.',\n].join(NL);\n\nlet content;\nlet plugins = null;\n\nif (info.isPdf) {\n  content = [\n    { type: 'file', file: { filename: info.fileName, file_data: 'data:application/pdf;base64,' + b64 } },\n    { type: 'text', text: PROMPT },\n  ];\n\n  // Pass the original PDF directly to Claude so it can inspect the complete page layout.\n  plugins = [{ id: 'file-parser', pdf: { engine: 'native' } }];\n} else {\n  const safeMime = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(info.mimeType)\n    ? info.mimeType\n    : 'image/jpeg';\n\n  content = [\n    { type: 'text', text: PROMPT },\n    { type: 'image_url', image_url: { url: 'data:' + safeMime + ';base64,' + b64 } },\n  ];\n}\n\nconst body = {\n  model: 'anthropic/claude-sonnet-4.6',\n  temperature: 0,\n  top_p: 1,\n  seed: 7,\n  max_tokens: 1500,\n  messages: [{ role: 'user', content }],\n};\n\nif (plugins) body.plugins = plugins;\n\nreturn [{ json: { body } }];"
+      },
+      "id": "43f44a4e-4473-4d64-9c46-8e3fcb4f5e94",
+      "name": "🧱 Build LLM Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        464,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENROUTER_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "HTTP-Referer",
+              "value": "={{ $env.OPENROUTER_SITE_URL || \"https://n8n.local\" }}"
+            },
+            {
+              "name": "X-Title",
+              "value": "n8n Invoice Extractor"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "1ed07f7c-3776-435e-8955-000275b43716",
+      "name": "🌐 OpenRouter Extract",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        768,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const info = $('💾 Get File Info').first().json;\nconst resp = $input.first().json;\nlet raw = resp.choices && resp.choices[0] && resp.choices[0].message ? resp.choices[0].message.content : '';\nif (Array.isArray(raw)) raw = raw.map(p => (p && p.text) ? p.text : '').join('');\nconst fence = String.fromCharCode(96, 96, 96);\nraw = String(raw).split(fence + 'json').join('').split(fence).join('').trim();\n\nlet inv;\ntry { inv = JSON.parse(raw); }\ncatch (e) {\n  const m = raw.match(/\\{[\\s\\S]*\\}/);\n  if (!m) throw new Error('Invoice JSON parse failed: ' + raw.slice(0, 300));\n  inv = JSON.parse(m[0]);\n}\n\nconst round2 = n => Math.round(Number(n) * 100) / 100;\nfunction num(v) {\n  if (v === null || v === undefined || v === '') return null;\n  if (typeof v === 'number') return Number.isFinite(v) ? v : null;\n  let s = String(v).trim().replace(/\\s/g, '').replace(/[^0-9,.-]/g, '');\n  if (!s) return null;\n  const hasComma = s.includes(',');\n  const hasDot = s.includes('.');\n  if (hasComma && hasDot) {\n    const lastComma = s.lastIndexOf(',');\n    const lastDot = s.lastIndexOf('.');\n    if (lastComma > lastDot) s = s.replace(/\\./g, '').replace(',', '.');\n    else s = s.replace(/,/g, '');\n  } else if (hasComma) {\n    s = s.replace(',', '.');\n  }\n  const out = parseFloat(s);\n  return Number.isFinite(out) ? out : null;\n}\n\nlet total = num(inv.total);\nconst sub = num(inv.subtotal_excl_vat);\nconst vat = num(inv.vat_amount);\nconst disc = num(inv.discount_amount);\nif ((total === null || total <= 0 || (disc !== null && total === disc)) && sub !== null && vat !== null) {\n  total = round2(sub + vat);\n}\nif (total !== null) total = round2(total);\n\nfunction toISO(v) {\n  if (!v) return null;\n  v = String(v).trim();\n  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(v)) return v;\n  const p = v.split(/[-/.]/).map(x => x.trim());\n  if (p.length !== 3) return null;\n  if (p[0].length === 4) return p[0] + '-' + p[1].padStart(2, '0') + '-' + p[2].padStart(2, '0');\n  return p[2] + '-' + p[1].padStart(2, '0') + '-' + p[0].padStart(2, '0');\n}\n\nfunction validEmail(v) {\n  if (!v) return null;\n  const e = String(v)\n    .trim()\n    .replace(/^mailto:/i, '')\n    .replace(/[<>()\\[\\],;]+$/g, '')\n    .replace(/\\.$/, '');\n  return /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(e) ? e : null;\n}\n\nfunction normalizeEmailList(v) {\n  const out = [];\n  const push = (x) => {\n    const e = validEmail(x);\n    if (e && !out.includes(e)) out.push(e);\n  };\n  if (Array.isArray(v)) v.forEach(push);\n  else if (typeof v === 'string') {\n    const matches = v.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi) || [];\n    matches.forEach(push);\n  }\n  return out;\n}\n\nfunction normalizePhone(v) {\n  if (!v) return null;\n  let phone = String(v).trim();\n  phone = phone.replace(/(?:ext\\.?|extension|toestel)\\s*\\d+$/i, '').trim();\n  const hasPlus = phone.startsWith('+');\n  let digits = phone.replace(/\\D/g, '');\n  if (digits.startsWith('00')) {\n    phone = '+' + digits.slice(2);\n  } else if (hasPlus) {\n    phone = '+' + digits;\n  } else {\n    phone = digits;\n  }\n  const digitCount = phone.replace(/\\D/g, '').length;\n  return digitCount >= 7 && digitCount <= 15 ? phone : null;\n}\n\nfunction looksSupplierEmail(e) {\n  const s = String(e || '').toLowerCase();\n  return s.includes('plustension') || s.includes('plus-tension') || s.includes('tensions') || s.includes('+tensions');\n}\n\n// Email priority:\n// 1) customer_email returned by the LLM\n// 2) all_visible_emails returned by the LLM, excluding obvious supplier emails\n// 3) Telegram caption/message fallback, if you typed an email with the file\nconst visibleEmails = normalizeEmailList(inv.all_visible_emails);\nconst firstVisibleCustomerEmail = visibleEmails.find(e => !looksSupplierEmail(e)) || null;\nconst primaryEmail = validEmail(inv.customer_email);\nconst safePrimaryEmail = primaryEmail && !looksSupplierEmail(primaryEmail) ? primaryEmail : null;\nconst email = safePrimaryEmail || firstVisibleCustomerEmail || validEmail(info.captionEmail) || null;\n\nfunction normalizeVisiblePhones(v) {\n  if (!Array.isArray(v)) return [];\n  return v.map((item) => {\n    if (typeof item === 'string') return { number: normalizePhone(item), location: 'other' };\n    if (!item || typeof item !== 'object') return null;\n    const location = ['customer_box', 'supplier_header', 'other'].includes(item.location)\n      ? item.location\n      : 'other';\n    return { number: normalizePhone(item.number), location };\n  }).filter(item => item && item.number);\n}\n\nconst visiblePhones = normalizeVisiblePhones(inv.all_visible_phones);\nconst customerBoxPhone = visiblePhones.find(item => item.location === 'customer_box')?.number || null;\nconst customerPhone = normalizePhone(inv.customer_phone) || customerBoxPhone;\nconst customerPhoneSource = customerPhone\n  ? (inv.customer_phone_source || (customerBoxPhone === customerPhone ? 'customer_box' : null))\n  : null;\n\nconst customerAddress = inv.customer_address ? String(inv.customer_address).replace(/\\s+/g, ' ').trim() : null;\n\nreturn [{\n  json: {\n    customer_name: inv.customer_name || null,\n    customer_address: customerAddress,\n    customer_code: inv.customer_code || null,\n    customer_email: email,\n    customer_phone: customerPhone,\n    customer_phone_source: customerPhoneSource,\n    all_visible_phones: visiblePhones,\n    all_visible_emails: visibleEmails,\n    invoice_number: inv.invoice_number ? String(inv.invoice_number) : null,\n    total,\n    currency: inv.currency || 'EUR',\n    invoice_date: toISO(inv.invoice_date),\n    due_date: toISO(inv.due_date),\n    subtotal_excl_vat: sub,\n    vat_amount: vat,\n    discount_amount: disc,\n    chatId: info.chatId,\n    userId: info.userId,\n    fileName: info.fileName,\n    mimeType: info.mimeType,\n    captionEmail: info.captionEmail || null,\n    fileId: info.fileId || null,\n    telegram_file_id: info.fileId || null,\n  },\n  binary: $('⬇️ Download File').first().binary,\n}];"
+      },
+      "id": "dd1fff0b-02b9-49f6-b6a5-67f6057dc268",
+      "name": "🧮 Parse & Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "name": "={{ $json.drive_file_name || (String($json.invoice_number || \"unknown\") + \" - \" + String($json.customer_name || \"Customer\") + \".pdf\") }}",
+        "driveId": {
+          "__rl": true,
+          "value": "My Drive",
+          "mode": "list"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "={{ $json.customer_folder_id }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "e006dd7d-e6ca-4a02-b82b-25c66abb2298",
+      "name": "☁️ Drive: Upload",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        5568,
+        240
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const rec = $input.first().json;\nconst customerId = rec.customer_drive_file_id || rec.driveFileId || rec.drive_file_id || null;\nconst customerUrl = rec.customer_drive_file_url || rec.driveFileUrl || rec.drive_file_url || (customerId ? ('https://drive.google.com/file/d/' + customerId + '/view') : null);\nreturn [{ json: Object.assign({}, rec, {\n  customer_folder_id: rec.customer_folder_id || null,\n  customer_folder_name: rec.customer_folder_name || null,\n  driveFileId: customerId,\n  driveFileUrl: customerUrl,\n  drive_file_id: customerId,\n  drive_file_url: customerUrl,\n  central_drive_file_id: rec.central_drive_file_id || null,\n  central_drive_file_url: rec.central_drive_file_url || null,\n  central_archive_folder_id: rec.central_archive_folder_id || $env.CENTRAL_INVOICE_FOLDER_ID || '1_vjpelJsqmkGC7PgAht2EyDrKzIvFXUn',\n  drive_file_name: rec.drive_file_name || null,\n}) }];"
+      },
+      "id": "a3cd11d6-0d5d-4548-898f-a3a79e1a3297",
+      "name": "📎 Add Drive Info",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7664,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.total }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f1a74696-3c6f-464f-bbbf-9e51f93f99f9",
+      "name": "✅ Valid Total?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7968,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.mollie.com/v2/payment-links",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.MOLLIE_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (() => { const base = String($env.WEBHOOK_URL || 'https://n8n.moodmee.nl/').replace(/\\/+$/, ''); return { description: 'Invoice #' + $json.invoice_number + ' - ' + ($json.customer_name || ''), amount: { currency: $json.currency || 'EUR', value: Number($json.total || 0).toFixed(2) }, webhookUrl: $env.MOLLIE_WEBHOOK_URL || (base + '/webhook/mollie-payment-status'), expiresAt: $now.plus({ days: 90 }).toISO(), reusable: false }; })() }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "68dbd13c-0f2b-4dc4-a167-66be5750c0fb",
+      "name": "💳 Mollie: Payment Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        8560,
+        352
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('📎 Add Drive Info').first().json;\n  const raw = $input.first().json || {};\n  const errorText = raw.error?.message || raw.error || raw.message || raw.description || '';\n  function normalizeResponse(value) {\n    let resp = value || {};\n    if (typeof resp === 'string') {\n      try { return JSON.parse(resp); } catch (e) { return { raw: resp }; }\n    }\n    if (typeof resp.body === 'string') {\n      try { return JSON.parse(resp.body); } catch (e) { return resp; }\n    }\n    if (resp.body && typeof resp.body === 'object') return resp.body;\n    if (typeof resp.data === 'string') {\n      try { return JSON.parse(resp.data); } catch (e) { return resp; }\n    }\n    if (resp.data && typeof resp.data === 'object') return resp.data;\n    return resp;\n  }\n  function href(value) {\n    if (!value) return null;\n    if (typeof value === 'string') return value;\n    if (typeof value.href === 'string') return value.href;\n    return null;\n  }\n  function findPaymentLink(value) {\n    const resp = value || {};\n    const links = resp._links || {};\n    const direct = [\n      href(links.checkout),\n      href(links.paymentLink),\n      href(links.paymentlink),\n      href(links.payOnline),\n      href(resp.paymentLink),\n      href(resp.paymentlink),\n      href(resp.checkout),\n      resp.url,\n      resp.paymentUrl,\n      resp.payment_url,\n      resp.checkoutUrl,\n      resp.checkout_url,\n    ].filter(Boolean);\n    const seen = new Set();\n    function walk(x) {\n      if (!x || seen.has(x)) return [];\n      if (typeof x === 'object') seen.add(x);\n      if (typeof x === 'string') return [x];\n      if (Array.isArray(x)) return x.flatMap(walk);\n      if (typeof x === 'object') return Object.values(x).flatMap(walk);\n      return [];\n    }\n    const recursive = walk(resp).filter((s) => {\n      const v = String(s);\n      return /^https?:\\/\\//i.test(v)\n        && /mollie/i.test(v)\n        && !/api\\.mollie\\.com/i.test(v)\n        && /(checkout|payment|pay)/i.test(v);\n    });\n    return [...direct, ...recursive].find(Boolean) || null;\n  }\n  const mollie = normalizeResponse(raw);\n  const checkout = findPaymentLink(mollie);\n  if (errorText || !checkout) {\n    return [{\n      json: {\n        ...inv,\n        ok: false,\n        mollie_failed: true,\n        mollie_error: String(errorText || ('No customer checkout/payment URL was found. Response keys: ' + Object.keys(mollie || {}).join(', '))).slice(0, 900),\n      },\n    }];\n  }\n  const email = inv.customer_email || null;\n  const email_valid = !!(email && /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email));\n  const paymentLinkCreatedAt = new Date().toISOString();\n  const paymentLinkExpiresAt = mollie.expiresAt || mollie.expires_at || new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();\n  try { const store = $getWorkflowStaticData('global'); if (store.pendingInvoices && inv.review_id) delete store.pendingInvoices[inv.review_id]; } catch (e) {}\n  return [{\n    json: {\n      invoice_number: inv.invoice_number,\n      mollie_payment_id: mollie.id || null,\n      mollie_checkout: checkout,\n      payment_link_created_at: paymentLinkCreatedAt,\n      payment_link_expires_at: paymentLinkExpiresAt,\n      customer_name: inv.customer_name,\n      customer_code: inv.customer_code || null,\n      customer_email: email,\n      customer_phone: inv.customer_phone || null,\n      customer_address: inv.customer_address || null,\n      customer_folder_id: inv.customer_folder_id || null,\n      total: Number(inv.total),\n      currency: inv.currency || 'EUR',\n      invoice_date: inv.invoice_date || null,\n      due_date: inv.due_date || null,\n      status: 'pending',\n      paid_at: null,\n      sent_at: null,\n      drive_file_url: inv.driveFileUrl || inv.drive_file_url || null,\n      drive_file_id: inv.driveFileId || inv.drive_file_id || null,\n      central_drive_file_id: inv.central_drive_file_id || null,\n      central_drive_file_url: inv.central_drive_file_url || null,\n      central_archive_folder_id: inv.central_archive_folder_id || $env.CENTRAL_INVOICE_FOLDER_ID || '1_vjpelJsqmkGC7PgAht2EyDrKzIvFXUn',\n      drive_file_name: inv.drive_file_name || null,\n      reminder_count: 0,\n      chatId: inv.chatId || inv.callback_chat_id || inv.userId || null,\n      userId: inv.userId || inv.callback_from_user_id || null,\n      review_id: inv.review_id || null,\n      email_valid,\n      paid_upfront: false,\n      telegram_submitter_chat_id: inv.telegram_submitter_chat_id || inv.chatId || null,\n      telegram_admin_chat_id: inv.telegram_admin_chat_id || $env.ADMIN_CHAT_ID || null,\n      telegram_approved_by_user_id: inv.telegram_approved_by_user_id || inv.callback_from_user_id || null,\n      ok: true,\n    },\n  }];"
+      },
+      "id": "37b30372-2964-46c2-bdd0-1f637583a081",
+      "name": "🗃️ Prepare Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8864,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "value": "invoices",
+          "mode": "list",
+          "cachedResultName": "invoices"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "invoice_number"
+          ],
+          "value": {
+            "invoice_number": "={{ $json.invoice_number }}",
+            "mollie_payment_id": "={{ $json.mollie_payment_id }}",
+            "mollie_checkout": "={{ $json.mollie_checkout }}",
+            "customer_name": "={{ $json.customer_name }}",
+            "customer_code": "={{ $json.customer_code }}",
+            "customer_email": "={{ $json.customer_email }}",
+            "total": "={{ $json.total }}",
+            "currency": "={{ $json.currency }}",
+            "invoice_date": "={{ $json.invoice_date }}",
+            "due_date": "={{ $json.due_date }}",
+            "status": "={{ $json.status }}",
+            "drive_file_url": "={{ $json.drive_file_url }}",
+            "drive_file_id": "={{ $json.drive_file_id }}",
+            "reminder_count": "={{ $json.reminder_count }}",
+            "payment_link_created_at": "={{ $json.payment_link_created_at }}",
+            "payment_link_expires_at": "={{ $json.payment_link_expires_at }}",
+            "customer_phone": "={{ $json.customer_phone }}",
+            "customer_folder_id": "={{ $json.customer_folder_id }}",
+            "sent_at": "={{ $json.sent_at }}",
+            "paid_at": "={{ $json.paid_at }}",
+            "telegram_submitter_chat_id": "={{ $json.telegram_submitter_chat_id }}",
+            "telegram_admin_chat_id": "={{ $json.telegram_admin_chat_id }}",
+            "telegram_approved_by_user_id": "={{ $json.telegram_approved_by_user_id }}",
+            "central_drive_file_id": "={{ $json.central_drive_file_id }}",
+            "central_drive_file_url": "={{ $json.central_drive_file_url }}",
+            "central_archive_folder_id": "={{ $json.central_archive_folder_id }}",
+            "drive_file_name": "={{ $json.drive_file_name }}"
+          },
+          "schema": [
+            {
+              "id": "invoice_number",
+              "displayName": "invoice_number",
+              "required": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "mollie_payment_id",
+              "displayName": "mollie_payment_id",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "mollie_checkout",
+              "displayName": "mollie_checkout",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "customer_name",
+              "displayName": "customer_name",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "customer_code",
+              "displayName": "customer_code",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "customer_email",
+              "displayName": "customer_email",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "customer_phone",
+              "displayName": "customer_phone",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "total",
+              "displayName": "total",
+              "required": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "currency",
+              "displayName": "currency",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "invoice_date",
+              "displayName": "invoice_date",
+              "required": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "due_date",
+              "displayName": "due_date",
+              "required": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "drive_file_url",
+              "displayName": "drive_file_url",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "drive_file_id",
+              "displayName": "drive_file_id",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "customer_folder_id",
+              "displayName": "customer_folder_id",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "reminder_count",
+              "displayName": "reminder_count",
+              "required": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "payment_link_created_at",
+              "displayName": "payment_link_created_at",
+              "required": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "payment_link_expires_at",
+              "displayName": "payment_link_expires_at",
+              "required": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "sent_at",
+              "displayName": "sent_at",
+              "required": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "paid_at",
+              "displayName": "paid_at",
+              "required": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "telegram_submitter_chat_id",
+              "displayName": "telegram_submitter_chat_id",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "telegram_admin_chat_id",
+              "displayName": "telegram_admin_chat_id",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "telegram_approved_by_user_id",
+              "displayName": "telegram_approved_by_user_id",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "central_drive_file_id",
+              "displayName": "central_drive_file_id",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "central_drive_file_url",
+              "displayName": "central_drive_file_url",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "central_archive_folder_id",
+              "displayName": "central_archive_folder_id",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "drive_file_name",
+              "displayName": "drive_file_name",
+              "required": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "e87ef98a-a545-4690-a48c-65d3c5087a69",
+      "name": "🗄️ Upsert Invoice",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        11568,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.email_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "04e8f011-0ca1-4faa-8c3b-ab01856adac2",
+      "name": "📧 Has Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        10368,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "b7c90eac-64eb-4f93-ab93-2e471a6dfca0",
+      "name": "📁 Keep in Customer Folder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        12464,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.status === 'paid' || $json.paid_upfront === true ? '✅ Paid invoice uploaded!\\n📄 #' + ($json.invoice_number || '—') + '\\n👤 ' + ($json.customer_name || '—') + '\\n📧 Email: ' + ($json.customer_email || '—') + '\\n📱 WhatsApp: ' + ($json.customer_phone || '—') + '\\n🆔 ' + ($json.customer_code || '—') + '\\n💰 ' + ($json.currency || 'EUR') + ' ' + ($json.total || '—') + '\\n📌 Status: paid\\n💰 Paid upfront: yes' : '✅ Invoice processed!\\n📄 #' + ($json.invoice_number || '—') + '\\n👤 ' + ($json.customer_name || '—') + '\\n📧 Email: ' + ($json.customer_email || '—') + '\\n📱 WhatsApp: ' + ($json.customer_phone || '—') + '\\n🆔 ' + ($json.customer_code || '—') + '\\n💰 ' + ($json.currency || 'EUR') + ' ' + ($json.total || '—') + '\\n📌 Status: ' + ($json.status || '—') }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "3d99b330-6465-4616-9e79-980ff6cf8167",
+      "name": "✅ Telegram: Success",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        13072,
+        240
+      ],
+      "webhookId": "b09d567a-3d2c-461f-b25c-a0d475f0b36b",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rec = $input.first().json;\nconst NL = String.fromCharCode(10);\nconst chatIds = [...new Set([rec.chatId, rec.callback_chat_id, rec.telegram_submitter_chat_id, rec.telegram_admin_chat_id, $env.ADMIN_CHAT_ID].filter(Boolean).map(String))];\nconst text = [\n  '⚠️ Invoice stopped: no valid email',\n  '📄 #' + (rec.invoice_number || '—'),\n  '👤 ' + (rec.customer_name || '—'),\n  '',\n  'No DB/CRM record was created because the new rule requires a successful customer email first.'\n].join(NL);\nreturn chatIds.map((chatId) => ({ json: { ...rec, telegram_chat_id: chatId, telegram_text: text } }));"
+      },
+      "id": "04cd463e-1005-4e61-bd49-7bc127f6707a",
+      "name": "📨 No Email — Send Manually",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10672,
+        752
+      ],
+      "webhookId": "18bbaf2e-7f56-4c32-b183-daaca4721a8c"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.ADMIN_CHAT_ID }}",
+        "text": "=⚠️ فاتورة محتاجة مراجعة\n📄 {{ $json.fileName || $json.invoice_number || '—' }}\n👤 {{ $json.customer_name || '❌' }}\n🏠 {{ $json.customer_address || '❌' }}\n🆔 {{ $json.customer_code || '❌' }}\n📧 {{ $json.customer_email || '❌' }}\n🔢 {{ $json.invoice_number || '❌' }}\n💰 {{ $json.total || '❌' }} {{ $json.currency || 'EUR' }}\n🧑‍💻 Review: {{ $json.human_review_status || 'invalid_total' }}\n🔗 {{ $json.driveFileUrl || $json.drive_file_url || '—' }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "3740d177-18d3-404a-adcb-b937145c6e68",
+      "name": "⚠️ Manual Review",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        8272,
+        656
+      ],
+      "webhookId": "2e736b6b-1b6a-469f-9f15-19698e9ac2f8",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "move",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('📎 Add Drive Info').first().json.driveFileId || $('📎 Add Drive Info').first().json.drive_file_id }}",
+          "mode": "id"
+        },
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "={{ $env.DRIVE_FOLDER_MANUAL_ID }}",
+          "mode": "id"
+        }
+      },
+      "id": "1ad05faf-45ca-41b3-aa4a-b823c34efa27",
+      "name": "📁 → Manual",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        8560,
+        656
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.message.chat.id }}",
+        "text": "⚠️ من فضلك ابعت ملف الفاتورة (PDF أو صورة).",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "fbcd7983-c662-4439-9080-129b81dbcfbf",
+      "name": "📤 No File",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -736,
+        1616
+      ],
+      "webhookId": "e18701dc-045d-4ccc-adfc-0974883c8f3b",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "let inv = $input.first().json;\n  try {\n    const saved = $('🧱 Build Save Pending Review SQL').first().json;\n    if (saved && saved.review_id) inv = saved;\n  } catch (e) {}\n  const NL = String.fromCharCode(10);\n  const repairNote = inv.repair_missing_pdf ? ['', '', '⚠️ الفاتورة موجودة في الداتا بيز لكن PDF ناقص. بعد الموافقة هنرفع PDF ونحدث نفس الفاتورة.'].join(NL) : '';\n  const esc = (v) => String(v ?? '—').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n  const totalText = inv.total !== null && inv.total !== undefined ? (inv.currency || 'EUR') + ' ' + Number(inv.total).toFixed(2) : '—';\n  const reviewId = String(inv.review_id || inv.invoice_number || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);\n  const approveData = 'invoice_review|approve|' + reviewId;\n  const paidData = 'invoice_review|paid|' + reviewId;\n  const rejectData = 'invoice_review|reject|' + reviewId;\n  const emailLines = inv.customer_email\n    ? ['📧 <b>Email:</b> ' + esc(inv.customer_email)]\n    : ['📧 <b>Email:</b> —', '⚠️ <i>مفيش إيميل واضح. الفاتورة مش هتتسجل في CRM غير بعد إرسال إيميل ناجح.</i>'];\n  const text = [\n    '🧾 <b>راجع بيانات الفاتورة قبل الإرسال</b>',\n    '',\n    '👤 <b>الاسم:</b> ' + esc(inv.customer_name),\n    '🏠 <b>العنوان:</b> ' + esc(inv.customer_address),\n    ...emailLines,\n    '📞 <b>Phone:</b> ' + esc(inv.customer_phone),\n    '🆔 <b>Customer code:</b> ' + esc(inv.customer_code),\n    '💰 <b>Total:</b> ' + esc(totalText),\n    '📄 <b>Invoice #:</b> ' + esc(inv.invoice_number),\n    '📅 <b>Date:</b> ' + esc(inv.invoice_date),\n    '',\n    'اختار إرسال عادي لو لسه محتاج لينك دفع، أو رفع كمدفوعة لو العميل دفع مسبقًا.',\n    'قاعدة الأمان: الإرسال للواتساب مقفول. التسجيل النهائي في CRM بعد نجاح الإيميل.'\n  ].join(NL) + repairNote;\n  const reply_markup = {\n    inline_keyboard: [\n      [{ text: '✅ إرسال للعميل', callback_data: approveData }],\n      [{ text: '💰 رفع كمدفوعة', callback_data: paidData }],\n      [{ text: '❌ رفض - متسجلش حاجة', callback_data: rejectData }],\n    ],\n  };\n  const chatIds = [...new Set([inv.chatId, inv.telegram_submitter_chat_id, $env.ADMIN_CHAT_ID].filter(Boolean).map(String))];\n  if (!chatIds.length) throw new Error('No Telegram chat id available for review message.');\n  const store = $getWorkflowStaticData('global');\n  store.pendingInvoices = store.pendingInvoices || {};\n  const existingPending = store.pendingInvoices[reviewId] || {};\n  const savedAt = existingPending._saved_at || inv._saved_at || Date.now();\n  store.pendingInvoices[reviewId] = {\n    ...existingPending,\n    ...inv,\n    review_id: reviewId,\n    _saved_at: savedAt,\n    telegram_submitter_chat_id: inv.chatId || inv.telegram_submitter_chat_id || null,\n    telegram_admin_chat_id: $env.ADMIN_CHAT_ID || null,\n  };\n  return chatIds.map((chatId) => ({\n    json: {\n      ...inv,\n      review_id: reviewId,\n      telegram_chat_id: chatId,\n      text,\n      reply_markup,\n      reviewBody: JSON.stringify({\n        chat_id: chatId,\n        text,\n        parse_mode: 'HTML',\n        disable_web_page_preview: true,\n        reply_markup,\n      }),\n    },\n  }));"
+      },
+      "id": "8be53d2f-ad7e-46e8-8584-13677398ea27",
+      "name": "🧾 Build Review Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2272,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.reviewBody }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "257da67a-8038-44f9-9b94-e5cfba43c406",
+      "name": "📨 Telegram: Review Approval",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2560,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ [\"approve\", \"paid\"].includes((($json.decision || \"\") + \"\").toLowerCase()) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d72a7962-55ee-470a-89ef-9ccaa2192a07",
+      "name": "🔀 Human Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        768,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.callback_query?.data && String($json.callback_query.data).startsWith('invoice_review|') }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "43c5de6b-3ce7-4aa0-b3a5-577dc2710fcd",
+      "name": "🔀 Is Approval Callback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1344,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cb = $input.first().json.callback_query;\n  const raw = String(cb.data || '');\n  const parts = raw.split('|');\n  const decision = (parts[1] || '').toLowerCase();\n  const reviewId = parts.slice(2).join('|');\n  const store = $getWorkflowStaticData('global');\n  store.pendingInvoices = store.pendingInvoices || {};\n  const now = Date.now();\n  const maxAgeMs = 7 * 24 * 60 * 60 * 1000;\n  const staticCandidate = store.pendingInvoices[reviewId] || null;\n  const savedAt = staticCandidate && Number(staticCandidate._saved_at || 0);\n  const staticFresh = !!(staticCandidate && savedAt > 0 && (now - savedAt) <= maxAgeMs);\n  if (staticCandidate && !staticFresh) delete store.pendingInvoices[reviewId];\n  const inv = staticFresh ? staticCandidate : null;\n  const approved = decision === 'approve' || decision === 'paid';\n  const safeReview = String(reviewId || '').replace(/'/g, \"''\");\n  return [{\n    json: {\n      ...(inv || {}),\n      found_static: !!inv,\n      found: !!inv,\n      decision,\n      paid_upfront: decision === 'paid',\n      review_id: reviewId,\n      callback_query_id: cb.id,\n      callback_chat_id: cb.message?.chat?.id,\n      callback_message_id: cb.message?.message_id,\n      callback_from_user_id: cb.from?.id,\n      callback_data: raw,\n      telegram_submitter_chat_id: inv?.chatId || cb.message?.chat?.id || null,\n      telegram_admin_chat_id: $env.ADMIN_CHAT_ID || null,\n      telegram_approved_by_user_id: cb.from?.id || null,\n      human_review_status: approved ? (decision === 'paid' ? 'paid_upfront' : 'approved') : 'rejected',\n      sql_load_pending_review: \"SELECT (SELECT payload FROM invoice_pending_reviews WHERE review_id = '\" + safeReview + \"' AND expires_at > now() LIMIT 1) AS payload;\",\n    },\n  }];"
+      },
+      "id": "4d7f4639-5b50-4dc1-9670-ed5662d74320",
+      "name": "🧾 Parse Approval Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1040,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/answerCallbackQuery' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { callback_query_id: $json.callback_query_id, text: $json.found ? ($json.decision === 'approve' ? '✅ Approved. Processing invoice...' : ($json.decision === 'paid' ? '💰 Marked as paid upfront. Processing invoice...' : ($json.decision === 'edit' ? '✏️ Edit instructions sent.' : '❌ Rejected. No invoice will be registered.'))) : '⚠️ Pending invoice not found. Send the invoice again.', show_alert: false } }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "5c40a8a4-341d-4fdd-8d7a-cf79904fd3d8",
+      "name": "📣 Telegram: Answer Callback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -144,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.found }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b087a85e-19d3-453c-85aa-38dccd64cb08",
+      "name": "🔎 Pending Invoice Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        464,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.callback_chat_id || $env.ADMIN_CHAT_ID }}",
+        "text": "⚠️ بيانات الفاتورة القديمة مش موجودة أو انتهت. ابعت الفاتورة من جديد.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "32a8c9d2-88f4-4ee5-b327-353dfc03850b",
+      "name": "⚠️ Telegram: Pending Not Found",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        768,
+        -80
+      ],
+      "webhookId": "74f78348-eb5b-4070-b1ea-f29f6fac276b",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nconst store = $getWorkflowStaticData('global');\nstore.pendingInvoices = store.pendingInvoices || {};\n\nconst now = Date.now();\nconst maxAgeMs = 7 * 24 * 60 * 60 * 1000;\nfor (const [key, value] of Object.entries(store.pendingInvoices)) {\n  if (value && value._saved_at && now - value._saved_at > maxAgeMs) {\n    delete store.pendingInvoices[key];\n  }\n}\n\n// IMPORTANT: review_id must be unique per upload, not just per invoice number.\n// Otherwise a second upload of the same invoice can overwrite the first pending payload.\nconst safeBase = String(inv.invoice_number || 'file')\n  .replace(/[^a-zA-Z0-9_-]/g, '_')\n  .slice(0, 18) || 'file';\nconst nonce = now.toString(36) + '_' + Math.random().toString(36).slice(2, 8);\nconst reviewId = (safeBase + '_' + nonce).slice(0, 40);\n\nstore.pendingInvoices[reviewId] = {\n  ...inv,\n  review_id: reviewId,\n  _saved_at: now,\n};\n\nreturn [{\n  json: {\n    ...inv,\n    review_id: reviewId,\n    review_status: 'waiting_for_human',\n    _saved_at: now,\n  },\n}];"
+      },
+      "id": "9ef5cd6a-fbf1-4151-a81d-14a192d67ce8",
+      "name": "💾 Store Pending Review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\n// Remove the pending invoice after approval to prevent duplicate sends if the same button is pressed again.\nconst store = $getWorkflowStaticData('global');\nif (store.pendingInvoices && inv.review_id) {\n  delete store.pendingInvoices[inv.review_id];\n}\nreturn [{ json: inv }];"
+      },
+      "id": "fb5d4470-846a-4df8-a559-19ca33c5bf9f",
+      "name": "♻️ Use Approved Invoice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\n// Remove the pending invoice after rejection.\nconst store = $getWorkflowStaticData('global');\nif (store.pendingInvoices && inv.review_id) {\n  delete store.pendingInvoices[inv.review_id];\n}\nreturn [{ json: { ...inv, human_review_status: 'rejected' } }];"
+      },
+      "id": "677942ec-2bc1-45eb-a65a-94d0dd4b998c",
+      "name": "🛑 Prepare Rejected Invoice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1072,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('🔁 Merge Pending Review Source').first().json;\nreturn [{ json: parsed }];"
+      },
+      "id": "9e8e2cf6-3f42-4daa-a6f2-7cf05bdb55b9",
+      "name": "🔁 Restore Callback Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.drive_file_id }}",
+          "mode": "id"
+        },
+        "options": {
+          "binaryPropertyName": "data",
+          "fileName": "={{ 'Invoice-' + ($json.invoice_number || 'unknown') + '.pdf' }}"
+        }
+      },
+      "id": "4ee6547d-1c76-4b3a-8c49-88c5d277c8df",
+      "name": "☁️ Drive: Download Invoice Attachment",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        9760,
+        240
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "Plus Tensions <info@plustensions.nl>",
+        "toEmail": "={{ $json.customer_email }}",
+        "subject": "={{ $json.email_subject }}",
+        "emailFormat": "both",
+        "text": "={{ $json.email_text }}",
+        "html": "={{ $json.email_html }}",
+        "options": {
+          "appendAttribution": false,
+          "attachments": "data",
+          "replyTo": "info@plustensions.nl"
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        10672,
+        240
+      ],
+      "id": "4f0d2522-b418-46e5-88e1-f9dd4f13d087",
+      "name": "Send an Email",
+      "webhookId": "59b9497c-01e4-46b9-9a6e-51199a06028e",
+      "credentials": {
+        "smtp": {
+          "id": "nMNK3yxF7E15SiHc",
+          "name": "SMTP account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('🧪 Ensure Drive File ID').first().json;\nconst item = $input.first();\nconst bin = item.binary?.data;\nif (!bin) throw new Error('Invoice PDF binary not found. Check Google Drive download node output binary property name = data.');\n\nbin.fileName = 'Invoice-' + (inv.invoice_number || 'invoice') + '.pdf';\nbin.mimeType = bin.mimeType || 'application/pdf';\n\nconst pdfBuffer = await this.helpers.getBinaryDataBuffer(0, 'data');\nif (!pdfBuffer || pdfBuffer.length === 0) throw new Error('Invoice PDF buffer is empty.');\n\nconst NL = String.fromCharCode(10);\n\nfunction whatsappNumber(value) {\n  if (!value) return null;\n  let digits = String(value).replace(/\\D/g, '');\n  if (digits.startsWith('00')) digits = digits.slice(2);\n  if (digits.startsWith('0')) digits = '31' + digits.slice(1);\n  return digits.length >= 8 && digits.length <= 15 ? digits : null;\n}\n\nfunction escHtml(value) {\n  return String(value ?? '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;')\n    .replace(/'/g, '&#39;');\n}\n\nfunction formatInvoiceDate(value) {\n  if (!value) return '—';\n  const s = String(value).trim();\n  const m = s.match(/^(\\d{4})-(\\d{2})-(\\d{2})/);\n  if (m) return `${m[3]}/${m[2]}/${m[1].slice(2)}`;\n  const d = new Date(s);\n  if (!Number.isNaN(d.getTime())) {\n    const dd = String(d.getDate()).padStart(2, '0');\n    const mm = String(d.getMonth() + 1).padStart(2, '0');\n    const yy = String(d.getFullYear()).slice(2);\n    return `${dd}/${mm}/${yy}`;\n  }\n  return s;\n}\n\nconst waNumber = whatsappNumber(inv.customer_phone);\nconst total = Number(inv.total || 0).toFixed(2);\nconst customerNameRaw = inv.customer_name || 'klant';\nconst customerName = escHtml(customerNameRaw);\nconst invoiceNumberRaw = inv.invoice_number || '—';\nconst invoiceNumber = escHtml(invoiceNumberRaw);\nconst customerCode = escHtml(inv.customer_code || '—');\nconst invoiceDate = escHtml(formatInvoiceDate(inv.invoice_date));\nconst isPaid = inv.status === 'paid' || inv.paid_upfront === true;\nconst paymentLink = escHtml(inv.mollie_checkout || '');\nconst whatsappLines = [];\n\nconst _cur = escHtml(inv.currency || 'EUR');\nconst _logo = 'https://plustensions.nl/wp-content/uploads/2024/09/Plus-Tensions-Logo-Icon.png';\nconst _adImage = 'https://cdn.shopify.com/s/files/1/1027/8623/6754/files/image002.webp?v=1785317878';\n\nconst emailSubject = isPaid\n  ? 'Factuur #' + invoiceNumberRaw + ' - Plus Tensions'\n  : 'Factuur #' + invoiceNumberRaw + ' van Plus Tensions';\n\nconst paidEmailText = [\n  'Beste ' + customerNameRaw + ',',\n  '',\n  'Hartelijk dank voor uw recente aankoop bij Plus Tensions.',\n  '',\n  'We waarderen het vertrouwen dat u in onze producten hebt en hopen dat u tevreden bent met uw aankoop.',\n  '',\n  'In de bijlage vindt u de factuur voor uw recente aankoop. Mocht u vragen hebben of verdere informatie wensen, dan staan we graag tot uw dienst.',\n  '',\n  'We kijken uit naar de mogelijkheid om u in de toekomst weer van dienst te zijn.',\n  '',\n  'Met vriendelijke groeten,',\n  'Plus Tensions Team',\n  '',\n  'Email: info@plustensions.nl | Mobile: 0624444693',\n  'Hanoidreef 124, 3564 HP, Utrecht',\n  'www.plustensions.nl | moodhair.nl | www.innowatisworld.nl',\n].join(NL);\n\nconst pendingEmailText = [\n  'Beste ' + customerNameRaw + ',',\n  '',\n  'Hartelijk dank voor uw bestelling bij Plus Tensions. In de bijlage vindt u uw factuur als PDF-bestand.',\n  '',\n  'Factuurnummer: ' + invoiceNumberRaw,\n  'Klantcode: ' + (inv.customer_code || '—'),\n  'Totaalbedrag: ' + (inv.currency || 'EUR') + ' ' + total,\n  '',\n  'Betaal direct en veilig via iDEAL:',\n  inv.mollie_checkout || '',\n  '',\n  'Liever per overschrijving? IBAN NL13 INGB 0007 1234 66 t.n.v. +tensions, o.v.v. ' + invoiceNumberRaw + '.',\n  '',\n  'Met vriendelijke groet,',\n  'Plus Tensions',\n  'Hanoidreef 124, 3564 HP Utrecht',\n  'info@plustensions.nl',\n].join(NL);\n\nconst paidEmailHtml =\n  '<!doctype html><html lang=\"nl\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>'\n  + '<body style=\"margin:0;padding:0;background:#f5f5f4;-webkit-text-size-adjust:100%;font-family:Helvetica Neue,Arial,Helvetica,sans-serif;color:#18181b\">'\n  + '<div style=\"display:none;max-height:0;overflow:hidden;opacity:0\">Factuur ' + invoiceNumber + ' - Betaald - Plus Tensions</div>'\n  + '<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#f5f5f4\"><tr><td align=\"center\" style=\"padding:32px 14px\">'\n  + '<table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" style=\"width:600px;max-width:600px;background:#ffffff;border:1px solid #eaeaec;border-radius:16px;overflow:hidden\">'\n  + '<tr><td style=\"background:#0a0a0a;padding:26px 36px\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>'\n  + '<td style=\"vertical-align:middle\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\"><tr>'\n  + '<td style=\"vertical-align:middle\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#ffffff;border-radius:12px\"><tr><td style=\"padding:9px\" align=\"center\">'\n  + '<img src=\"' + _logo + '\" width=\"30\" height=\"30\" alt=\"Plus Tensions\" style=\"display:block;width:30px;height:30px;border:0;outline:none\">'\n  + '</td></tr></table></td>'\n  + '<td style=\"vertical-align:middle;padding-left:14px;font-size:23px;font-weight:800;color:#ffffff;letter-spacing:-.5px\">+tensions</td>'\n  + '</tr></table></td>'\n  + '<td align=\"right\" style=\"vertical-align:middle;font-size:11px;font-weight:700;letter-spacing:2px;color:#8f8f96;text-transform:uppercase\">Factuur</td>'\n  + '</tr></table></td></tr>'\n  + '<tr><td style=\"height:3px;background:#0a0a0a;border-top:1px solid #262626\"></td></tr>'\n  + '<tr><td style=\"padding:34px 36px 10px\">'\n  + '<p style=\"margin:0 0 16px;font-size:16px;color:#18181b\">Beste ' + customerName + ',</p>'\n  + '<p style=\"margin:0 0 16px;font-size:15px;line-height:1.75;color:#3f3f46\">Hartelijk dank voor uw recente aankoop bij Plus Tensions.</p>'\n  + '<p style=\"margin:0 0 16px;font-size:15px;line-height:1.75;color:#3f3f46\">We waarderen het vertrouwen dat u in onze producten hebt en hopen dat u tevreden bent met uw aankoop.</p>'\n  + '<p style=\"margin:0 0 16px;font-size:15px;line-height:1.75;color:#3f3f46\">In de bijlage vindt u de factuur voor uw recente aankoop. Mocht u vragen hebben of verdere informatie wensen, dan staan we graag tot uw dienst.</p>'\n  + '<p style=\"margin:0 0 22px;font-size:15px;line-height:1.75;color:#3f3f46\">We kijken uit naar de mogelijkheid om u in de toekomst weer van dienst te zijn.</p>'\n  + '<span style=\"display:inline-block;padding:6px 14px;border-radius:999px;background:#e7f6ee;color:#0f7b4f;font-size:12px;font-weight:700;letter-spacing:.3px;text-transform:uppercase\">Betaald</span>'\n  + '<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:18px 0 26px;border:1px solid #eeeeef;border-radius:12px;overflow:hidden\">'\n  + '<tr><td style=\"padding:16px 22px;border-bottom:1px solid #f1f1f2;font-size:14px;color:#71717a\">Factuurnummer</td><td align=\"right\" style=\"padding:16px 22px;border-bottom:1px solid #f1f1f2;font-size:14px;font-weight:600;color:#18181b\">' + invoiceNumber + '</td></tr>'\n  + '<tr><td style=\"padding:16px 22px;border-bottom:1px solid #f1f1f2;font-size:14px;color:#71717a\">Factuurdatum</td><td align=\"right\" style=\"padding:16px 22px;border-bottom:1px solid #f1f1f2;font-size:14px;font-weight:600;color:#18181b\">' + invoiceDate + '</td></tr>'\n  + '<tr><td style=\"padding:18px 22px;background:#fafafa;font-size:15px;font-weight:700;color:#18181b\">Totaalbedrag</td><td align=\"right\" style=\"padding:18px 22px;background:#fafafa;font-size:19px;font-weight:800;color:#0a0a0a\">' + _cur + ' ' + total + '</td></tr>'\n  + '</table>'\n  + '<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:0 0 24px\"><tr><td style=\"padding:10px 14px;background:#f7f7f8;border:1px solid #ececed;border-radius:10px;font-size:13px;color:#52525b\">Factuur-' + invoiceNumber + '.pdf &nbsp;is bijgevoegd</td></tr></table>'\n  + '<p style=\"margin:0 0 4px;font-size:15px;line-height:1.7;color:#3f3f46\">Met vriendelijke groeten,</p>'\n  + '<p style=\"margin:0 0 24px;font-size:15px;line-height:1.7;color:#18181b;font-weight:700\">Plus Tensions Team</p>'\n  + '<div style=\"border-top:1px solid #eeeeef;padding-top:20px;margin-top:4px\">'\n  + '<p style=\"margin:0 0 8px;font-size:13px;line-height:1.7;color:#52525b\"><strong>Email:</strong> <a href=\"mailto:info@plustensions.nl\" style=\"color:#52525b;text-decoration:underline\">info@plustensions.nl</a> &nbsp;|&nbsp; <strong>Mobile:</strong> 0624444693</p>'\n  + '<p style=\"margin:0 0 8px;font-size:13px;line-height:1.7;color:#52525b\">Hanoidreef 124, 3564 HP, Utrecht</p>'\n  + '<p style=\"margin:0;font-size:13px;line-height:1.7;color:#52525b\"><a href=\"https://www.plustensions.nl\" style=\"color:#52525b;text-decoration:underline\">www.plustensions.nl</a> &nbsp;|&nbsp; <a href=\"https://moodhair.nl\" style=\"color:#52525b;text-decoration:underline\">moodhair.nl</a> &nbsp;|&nbsp; <a href=\"https://www.innowatisworld.nl\" style=\"color:#52525b;text-decoration:underline\">www.innowatisworld.nl</a></p>'\n  + '</div>'\n  + '<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:26px 0 4px;border-radius:14px;overflow:hidden;border:1px solid #eeeeef;background:#fafafa\"><tr><td>'\n  + '<img src=\"' + _adImage + '\" alt=\"Plus Tensions aanbieding\" width=\"526\" style=\"display:block;width:100%;max-width:526px;height:auto;border:0;outline:none;text-decoration:none\">'\n  + '</td></tr></table>'\n  + '</td></tr>'\n  + '<tr><td style=\"padding:22px 36px;background:#fafafa;border-top:1px solid #eeeeef\"><p style=\"margin:0;font-size:12px;line-height:1.6;color:#8a8a92\">Deze e-mail is verzonden door Plus Tensions. De factuur is als PDF-bijlage toegevoegd.</p></td></tr>'\n  + '</table>'\n  + '<p style=\"margin:18px 0 0;font-size:11px;color:#b4b4ba\">Plus Tensions</p>'\n  + '</td></tr></table></body></html>';\n\nconst pendingEmailHtml =\n  '<!doctype html><html lang=\"nl\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>'\n  + '<body style=\"margin:0;padding:0;background:#f5f5f4;-webkit-text-size-adjust:100%;font-family:Helvetica Neue,Arial,Helvetica,sans-serif;color:#18181b\">'\n  + '<div style=\"display:none;max-height:0;overflow:hidden;opacity:0\">Factuur ' + invoiceNumber + ' - ' + _cur + ' ' + total + ' - Plus Tensions</div>'\n  + '<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#f5f5f4\"><tr><td align=\"center\" style=\"padding:32px 14px\">'\n  + '<table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" style=\"width:600px;max-width:600px;background:#ffffff;border:1px solid #eaeaec;border-radius:16px;overflow:hidden\">'\n  + '<tr><td style=\"background:#0a0a0a;padding:26px 36px\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>'\n  + '<td style=\"vertical-align:middle\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\"><tr>'\n  + '<td style=\"vertical-align:middle\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#ffffff;border-radius:12px\"><tr><td style=\"padding:9px\" align=\"center\">'\n  + '<img src=\"' + _logo + '\" width=\"30\" height=\"30\" alt=\"Plus Tensions\" style=\"display:block;width:30px;height:30px;border:0;outline:none\">'\n  + '</td></tr></table></td>'\n  + '<td style=\"vertical-align:middle;padding-left:14px;font-size:23px;font-weight:800;color:#ffffff;letter-spacing:-.5px\">+tensions</td>'\n  + '</tr></table></td>'\n  + '<td align=\"right\" style=\"vertical-align:middle;font-size:11px;font-weight:700;letter-spacing:2px;color:#8f8f96;text-transform:uppercase\">Factuur</td>'\n  + '</tr></table></td></tr>'\n  + '<tr><td style=\"height:3px;background:#0a0a0a;border-top:1px solid #262626\"></td></tr>'\n  + '<tr><td style=\"padding:34px 36px 8px\">'\n  + '<p style=\"margin:0 0 16px;font-size:16px;color:#18181b\">Beste ' + customerName + ',</p>'\n  + '<p style=\"margin:0 0 22px;font-size:15px;line-height:1.7;color:#3f3f46\">Hartelijk dank voor uw bestelling bij Plus Tensions. In de bijlage vindt u uw factuur als PDF-bestand.</p>'\n  + '<span style=\"display:inline-block;padding:6px 14px;border-radius:999px;background:#fdf3e7;color:#b45309;font-size:12px;font-weight:700;letter-spacing:.3px;text-transform:uppercase\">Openstaand</span>'\n  + '<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:18px 0 26px;border:1px solid #eeeeef;border-radius:12px;overflow:hidden\">'\n  + '<tr><td style=\"padding:16px 22px;border-bottom:1px solid #f1f1f2;font-size:14px;color:#71717a\">Factuurnummer</td><td align=\"right\" style=\"padding:16px 22px;border-bottom:1px solid #f1f1f2;font-size:14px;font-weight:600;color:#18181b\">' + invoiceNumber + '</td></tr>'\n  + '<tr><td style=\"padding:16px 22px;border-bottom:1px solid #f1f1f2;font-size:14px;color:#71717a\">Klantcode</td><td align=\"right\" style=\"padding:16px 22px;border-bottom:1px solid #f1f1f2;font-size:14px;font-weight:600;color:#18181b\">' + customerCode + '</td></tr>'\n  + '<tr><td style=\"padding:18px 22px;background:#fafafa;font-size:15px;font-weight:700;color:#18181b\">Totaalbedrag</td><td align=\"right\" style=\"padding:18px 22px;background:#fafafa;font-size:19px;font-weight:800;color:#0a0a0a\">' + _cur + ' ' + total + '</td></tr>'\n  + '</table>'\n  + '<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:4px 0 8px\"><tr><td align=\"center\" bgcolor=\"#0a0a0a\" style=\"border-radius:10px\"><a href=\"' + paymentLink + '\" style=\"display:inline-block;padding:15px 34px;font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;letter-spacing:.2px\">Betaal veilig via iDEAL &rarr;</a></td></tr></table>'\n  + '<p style=\"margin:6px 0 0;font-size:13px;line-height:1.6;color:#8a8a92\">Liever per overschrijving? IBAN <strong style=\"color:#3f3f46\">NL13 INGB 0007 1234 66</strong> t.n.v. +tensions, o.v.v. ' + invoiceNumber + '.</p>'\n  + '<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:22px 0 4px\"><tr><td style=\"padding:10px 14px;background:#f7f7f8;border:1px solid #ececed;border-radius:10px;font-size:13px;color:#52525b\">Factuur-' + invoiceNumber + '.pdf &nbsp;is bijgevoegd</td></tr></table>'\n  + '</td></tr>'\n  + '<tr><td style=\"padding:8px 36px 34px\">'\n  + '<div style=\"border-top:1px solid #eeeeef;margin:16px 0 20px\"></div>'\n  + '<p style=\"margin:0;font-size:13px;line-height:1.8;color:#52525b\">Met vriendelijke groet,<br><strong style=\"color:#18181b\">Plus Tensions</strong></p>'\n  + '<p style=\"margin:12px 0 0;font-size:12px;line-height:1.8;color:#9a9aa2\">Hanoidreef 124, 3564 HP Utrecht<br><a href=\"mailto:info@plustensions.nl\" style=\"color:#9a9aa2;text-decoration:underline\">info@plustensions.nl</a></p>'\n  + '</td></tr>'\n  + '</table>'\n  + '<p style=\"margin:18px 0 0;font-size:11px;color:#b4b4ba\">Plus Tensions - Deze e-mail is automatisch gegenereerd.</p>'\n  + '</td></tr></table></body></html>';\n\nconst emailText = isPaid ? paidEmailText : pendingEmailText;\nconst emailHtml = isPaid ? paidEmailHtml : pendingEmailHtml;\n\nreturn [{\n  json: {\n    ...inv,\n    email_subject: emailSubject,\n    email_text: emailText,\n    email_html: emailHtml,\n    whatsapp_number: waNumber,\n    whatsapp_valid: false,\n    whatsapp_disabled: true,\n    whatsapp_message: whatsappLines.filter(Boolean).join(NL),\n    whatsapp_pdf_base64: pdfBuffer.toString('base64'),\n    whatsapp_pdf_name: 'Invoice-' + invoiceNumberRaw + '.pdf',\n  },\n  binary: { data: bin },\n}];"
+      },
+      "id": "db4c1479-2f42-4599-8af2-7dab0c4f219d",
+      "name": "📎 Prepare Email + WhatsApp",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10064,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nconst rawCode = String(inv.customer_code || '').trim();\nconst rawName = String(inv.customer_name || 'Unknown Customer').trim();\nconst safeCode = (rawCode || ('UNKNOWN-' + (inv.invoice_number || Date.now())))\n  .replace(/[^a-zA-Z0-9_-]/g, '_')\n  .slice(0, 50);\nconst safeName = rawName\n  .replace(/[\\\\/:*?\"<>|#%{}~]/g, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim()\n  .slice(0, 80) || 'Unknown Customer';\nconst folderPrefix = safeCode + ' -';\nconst folderName = folderPrefix + ' ' + safeName;\nconst escapedPrefix = folderPrefix.replace(/'/g, \"\\\\'\");\nconst folderSearchQuery =\n  \"name contains '\" + escapedPrefix + \"'\" +\n  \" and '1mQSOIKGD_1mFiB8pJarTYwIDMai_dYGO' in parents\" +\n  \" and mimeType = 'application/vnd.google-apps.folder'\" +\n  \" and trashed = false\";\n\nreturn [{\n  json: {\n    ...inv,\n    customer_folder_name: folderName,\n    customer_folder_search_query: folderSearchQuery,\n  },\n  binary: $input.first().binary,\n}];"
+      },
+      "id": "cc578344-7269-4391-9b8f-702ae05d9e5e",
+      "name": "📂 Prepare Customer Folder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3472,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.customer_folder_search_query }}"
+            },
+            {
+              "name": "fields",
+              "value": "files(id,name,webViewLink)"
+            },
+            {
+              "name": "pageSize",
+              "value": "1"
+            },
+            {
+              "name": "orderBy",
+              "value": "createdTime"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "98ca1727-ba05-488b-970e-8ef921ee4a5f",
+      "name": "🔎 Drive: Find Customer Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3760,
+        240
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('📂 Prepare Customer Folder').first().json;\nconst files = Array.isArray($json.files) ? $json.files : [];\nconst folder = files[0] || null;\n\nreturn [{\n  json: {\n    ...inv,\n    customer_folder_found: !!folder,\n    customer_folder_id: folder?.id || null,\n    customer_folder_name: folder?.name || inv.customer_folder_name,\n  },\n  binary: ($input.first().binary || $('⬇️ Download Approved File').first().binary || $('⬇️ Download File').first().binary),\n}];"
+      },
+      "id": "d9774091-eadd-4f92-9617-0240b3164169",
+      "name": "📂 Resolve Customer Folder Search",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4064,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.customer_folder_found }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "438e4860-79a5-454f-8067-c199892b3438",
+      "name": "📂 Customer Folder Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4368,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  name: $json.customer_folder_name,\n  mimeType: 'application/vnd.google-apps.folder',\n  parents: ['1mQSOIKGD_1mFiB8pJarTYwIDMai_dYGO']\n} }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "88be58d8-cefc-43b8-a26c-9414950360ea",
+      "name": "➕ Drive: Create Customer Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4672,
+        576
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('📂 Resolve Customer Folder Search').first().json;\nif (!$json.id) throw new Error('Google Drive customer folder creation returned no folder ID');\n\nreturn [{\n  json: {\n    ...inv,\n    customer_folder_found: true,\n    customer_folder_id: $json.id,\n    customer_folder_name: $json.name || inv.customer_folder_name,\n  },\n  binary: ($input.first().binary || $('⬇️ Download Approved File').first().binary || $('⬇️ Download File').first().binary),\n}];"
+      },
+      "id": "b6a451aa-b781-4221-ad6f-8efb5ba6f621",
+      "name": "📂 Use Created Customer Folder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4960,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nif (!item.json.customer_folder_id) {\n  throw new Error('Customer folder ID is missing before invoice upload');\n}\nfunction safePart(value, fallback) {\n  const raw = String(value || fallback || '').trim();\n  return raw\n    .replace(/[\\\\/:*?\"<>|#%{}~&]+/g, '-')\n    .replace(/\\s+/g, ' ')\n    .replace(/^-+|-+$/g, '')\n    .slice(0, 90) || String(fallback || 'invoice');\n}\nfunction formatFolderDate(value) {\n  if (!value) return 'undated';\n  const raw = String(value).trim();\n\n  // ISO date from CRM/DB/LLM: 2026-07-28 -> 28/07/26\n  const iso = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})/);\n  if (iso) {\n    const yy = iso[1].slice(-2);\n    return iso[3].padStart(2, '0') + '/' + iso[2].padStart(2, '0') + '/' + yy;\n  }\n\n  // European date: 28/07/2026 or 28-07-26 -> 28/07/26\n  const eu = raw.match(/^(\\d{1,2})[\\/.-](\\d{1,2})[\\/.-](\\d{2}|\\d{4})$/);\n  if (eu) {\n    const yy = eu[3].length === 4 ? eu[3].slice(-2) : eu[3];\n    return eu[1].padStart(2, '0') + '/' + eu[2].padStart(2, '0') + '/' + yy;\n  }\n\n  const d = new Date(raw);\n  if (!isNaN(d.getTime())) {\n    return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getFullYear()).slice(-2);\n  }\n\n  return 'undated';\n}\nconst invoiceNumber = safePart(item.json.invoice_number, 'unknown');\nconst customerName = safePart(item.json.customer_name || item.json.customer_code, 'Customer');\nconst folderDate = formatFolderDate(item.json.invoice_date || item.json.due_date);\n\n// Required Drive filename format:\n// 4982 - salon name - dd/mm/yy.pdf\nitem.json.drive_file_name = invoiceNumber + ' - ' + customerName + ' - ' + folderDate + '.pdf';\nitem.json.central_archive_folder_id = String($env.CENTRAL_INVOICE_FOLDER_ID || '1_vjpelJsqmkGC7PgAht2EyDrKzIvFXUn');\nreturn [{\n  json: item.json,\n  binary: item.binary || ($input.first().binary || $('⬇️ Download Approved File').first().binary || $('⬇️ Download File').first().binary),\n}];"
+      },
+      "id": "beb773f1-b858-4461-9f94-7623f868c964",
+      "name": "📂 Finalize Customer Folder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5264,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "messages-api",
+        "instanceName": "n8n-mood",
+        "remoteJid": "={{ $('📎 Prepare Email + WhatsApp').first().json.whatsapp_number }}",
+        "messageText": "={{ $('📎 Prepare Email + WhatsApp').first().json.whatsapp_message }}",
+        "options_message": {
+          "delay": 1000,
+          "linkPreview": true
+        }
+      },
+      "type": "n8n-nodes-evolution-api-english.evolutionApi",
+      "typeVersion": 1,
+      "position": [
+        10368,
+        1440
+      ],
+      "id": "41001969-2f15-40d8-a013-2c31378f8aac",
+      "name": "📱 WhatsApp: Send Invoice Message",
+      "credentials": {
+        "evolutionApi": {
+          "id": "DXDISaGnjSfJHgsh",
+          "name": "Evolution account"
+        }
+      },
+      "disabled": true,
+      "continueOnFail": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.whatsapp_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "70b6e412-e178-454b-9490-677f606740f8",
+      "name": "📱 Has WhatsApp Number?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        10064,
+        1440
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://evo.moodmee.nl/message/sendMedia/n8n-mood",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "evolutionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  number: $('📎 Prepare Email + WhatsApp').first().json.whatsapp_number,\n  mediatype: 'document',\n  mimetype: 'application/pdf',\n  media: $('📎 Prepare Email + WhatsApp').first().json.whatsapp_pdf_base64,\n  fileName: $('📎 Prepare Email + WhatsApp').first().json.whatsapp_pdf_name,\n  caption: 'Factuur #' + $('📎 Prepare Email + WhatsApp').first().json.invoice_number + ' - Plus Tensions',\n  delay: 1000\n} }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "d7b8d877-a7eb-48b5-90ce-57774db06e64",
+      "name": "📄 WhatsApp: Send Invoice PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        10672,
+        1440
+      ],
+      "credentials": {
+        "evolutionApi": {
+          "id": "DXDISaGnjSfJHgsh",
+          "name": "Evolution account"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/getFile' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "file_id",
+              "value": "={{ $json.fileId || $json.telegram_file_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fbc3cb6f-39d5-4cca-882e-8c3e58475cd3",
+      "name": "📡 Get Approved File Path",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2560,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.telegram.org/file/bot' + $env.TELEGRAM_BOT_TOKEN + '/' + $json.result.file_path }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "b991f91c-b9bb-418e-a0df-d01c23ba7ee8",
+      "name": "⬇️ Download Approved File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2864,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('♻️ Use Approved Invoice').first().json;\nconst item = $input.first();\nif (!item.binary?.data) {\n  throw new Error('Approved invoice file was not downloaded from Telegram. Missing binary.data.');\n}\nreturn [{ json: inv, binary: item.binary }];"
+      },
+      "id": "28e57fd3-79f6-49d0-a5d5-e6be6b3b96fe",
+      "name": "🔁 Restore Approved Invoice File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3168,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rec = $input.first().json;\nconst chatIds = [...new Set([rec.chatId, rec.callback_chat_id, rec.telegram_submitter_chat_id, rec.telegram_admin_chat_id, $env.ADMIN_CHAT_ID].filter(Boolean).map(String))];\nreturn chatIds.map((chatId) => ({ json: { ...rec, telegram_chat_id: chatId } }));"
+      },
+      "id": "2c049f44-445c-4e36-9102-34a2ad1d448b",
+      "name": "📣 Build Success Telegram Recipients",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        12768,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nconst chatIds = [...new Set([inv.chatId, inv.callback_chat_id, $env.ADMIN_CHAT_ID].filter(Boolean).map(String))];\nreturn chatIds.map((chatId) => ({ json: { ...inv, telegram_chat_id: chatId } }));"
+      },
+      "id": "fd9e18de-28df-4ac6-8dd6-5ee7a0566275",
+      "name": "📣 Build Rejected Telegram Recipients",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "=🛑 تم إيقاف الفاتورة.\n📄 #{{ $json.invoice_number || '—' }}\n👤 {{ $json.customer_name || '—' }}\n\nالفاتورة اترفضت ومش هتترفع على Google Drive ومش هيتبعت أي إيميل أو واتساب.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "e57b320f-d9d5-411a-84fc-e932b6f52e92",
+      "name": "🛑 Telegram: Rejected - No Drive",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1664,
+        -128
+      ],
+      "webhookId": "71de5b8e-fc13-4cd0-a205-30518f3f76c7",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const record = $input.first().json;\nconst driveInfo = $('📎 Add Drive Info').first().json;\nconst driveFileId = record.drive_file_id || driveInfo.driveFileId || driveInfo.drive_file_id || '';\nif (!driveFileId) throw new Error('Missing drive_file_id after Google Drive upload. Check ☁️ Drive: Upload and 📎 Add Drive Info output.');\nreturn [{ json: { ...record, drive_file_id: driveFileId, drive_file_url: record.drive_file_url || driveInfo.driveFileUrl || driveInfo.drive_file_url || null } }];"
+      },
+      "id": "d37c55e2-c26d-4fd3-a0ae-4b236b2bf81c",
+      "name": "🧪 Ensure Drive File ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9472,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\n  const invoiceNumber = String(inv.invoice_number || '').trim();\n  const safeInvoice = invoiceNumber.replace(/'/g, \"''\");\n  if (!invoiceNumber) {\n    throw new Error('Missing invoice_number before duplicate check.');\n  }\n  const lockBy = String(inv.review_id || inv.callback_query_id || inv.chatId || 'n8n').replace(/'/g, \"''\");\n  const sql = \"WITH cleanup AS (\" +\n    \" DELETE FROM invoice_processing_locks WHERE locked_until < now()\" +\n    \"), existing AS (\" +\n    \" SELECT invoice_number, status, drive_file_id, drive_file_url, customer_name, customer_email\" +\n    \" FROM invoices WHERE invoice_number = '\" + safeInvoice + \"' LIMIT 1\" +\n    \"), real_duplicate AS (\" +\n    \" SELECT 1 FROM existing WHERE drive_file_id IS NOT NULL OR drive_file_url IS NOT NULL\" +\n    \"), lock_attempt AS (\" +\n    \" INSERT INTO invoice_processing_locks (invoice_number, locked_by, locked_at, locked_until)\" +\n    \" SELECT '\" + safeInvoice + \"', '\" + lockBy + \"', now(), now() + interval '15 minutes'\" +\n    \" WHERE NOT EXISTS (SELECT 1 FROM real_duplicate)\" +\n    \" ON CONFLICT (invoice_number) DO NOTHING RETURNING invoice_number\" +\n    \"), active_lock AS (\" +\n    \" SELECT invoice_number, locked_until FROM invoice_processing_locks WHERE invoice_number = '\" + safeInvoice + \"' LIMIT 1\" +\n    \") SELECT '\" + safeInvoice + \"' AS requested_invoice_number,\" +\n    \" EXISTS(SELECT 1 FROM existing) AS existing_invoice_found,\" +\n    \" (SELECT status FROM existing) AS existing_status,\" +\n    \" (SELECT drive_file_id FROM existing) AS existing_drive_file_id,\" +\n    \" (SELECT drive_file_url FROM existing) AS existing_drive_file_url,\" +\n    \" (SELECT customer_name FROM existing) AS existing_customer_name,\" +\n    \" (SELECT customer_email FROM existing) AS existing_customer_email,\" +\n    \" EXISTS(SELECT 1 FROM real_duplicate) AS real_duplicate_found,\" +\n    \" EXISTS(SELECT 1 FROM lock_attempt) AS processing_lock_acquired,\" +\n    \" EXISTS(SELECT 1 FROM active_lock) AS processing_lock_exists,\" +\n    \" (SELECT locked_until FROM active_lock) AS processing_lock_until;\";\n  return [{ json: { ...inv, sql_check_existing_invoice: sql } }];"
+      },
+      "id": "18667a5d-9b47-4568-828d-a6f43fb698e5",
+      "name": "🧾 Build Existing Invoice Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql_check_existing_invoice }}",
+        "options": {}
+      },
+      "id": "69465c43-b64b-49cc-9941-fd6dc205072e",
+      "name": "🗄️ Check Existing Invoice",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1664,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('🧾 Build Existing Invoice Check').first().json;\n  const row = $input.first().json || {};\n  const exists = row.existing_invoice_found === true || row.existing_invoice_found === 'true';\n  const hasExistingPdf = Boolean(row.existing_drive_file_id || row.existing_drive_file_url);\n  const realDuplicate = (row.real_duplicate_found === true || row.real_duplicate_found === 'true') || (exists && hasExistingPdf);\n  const lockAcquired = row.processing_lock_acquired === true || row.processing_lock_acquired === 'true';\n  const processingLockBlocked = !realDuplicate && !lockAcquired;\n  return [{\n    json: {\n      ...inv,\n      duplicate_invoice: realDuplicate || processingLockBlocked,\n      duplicate_reason: realDuplicate ? 'existing_invoice_with_pdf' : (processingLockBlocked ? 'processing_lock_active' : null),\n      processing_lock_acquired: lockAcquired,\n      processing_lock_until: row.processing_lock_until || null,\n      repair_missing_pdf: exists && !hasExistingPdf && lockAcquired,\n      existing_status: row.existing_status || null,\n      existing_drive_file_id: row.existing_drive_file_id || null,\n      existing_drive_file_url: row.existing_drive_file_url || null,\n      existing_customer_name: row.existing_customer_name || null,\n      existing_customer_email: row.existing_customer_email || null,\n    },\n  }];"
+      },
+      "id": "273f56df-c183-45bc-839c-f56fe010ebae",
+      "name": "🧪 Merge Existing Check With Invoice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1968,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "duplicate-invoice",
+              "leftValue": "={{ $json.duplicate_invoice }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7c754cef-16ec-4ff8-b3f8-74935b040c92",
+      "name": "⚠️ Invoice Already Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2272,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\n  const chatIds = [...new Set([inv.chatId, inv.callback_chat_id, inv.telegram_submitter_chat_id, inv.telegram_admin_chat_id, $env.ADMIN_CHAT_ID].filter(Boolean).map(String))];\n  const isLock = inv.duplicate_reason === 'processing_lock_active';\n  const lines = isLock\n    ? [\n      '⏳ الفاتورة دي بتتعمل بالفعل في Execution تاني.',\n      '',\n      '📄 Invoice #' + (inv.invoice_number || '—'),\n      '👤 ' + (inv.customer_name || inv.existing_customer_name || '—'),\n      '',\n      'استنى شوية وجرب تاني لو محصلش إرسال. القفل بينتهي تلقائيًا خلال دقائق.',\n    ]\n    : [\n      '⚠️ الفاتورة مرفوعة قبل كده ومش هكمل إرسال جديد.',\n      '',\n      '📄 Invoice #' + inv.invoice_number,\n      '👤 ' + (inv.customer_name || inv.existing_customer_name || '—'),\n      '📧 ' + (inv.customer_email || inv.existing_customer_email || '—'),\n      '📌 Existing status: ' + (inv.existing_status || '—'),\n    ];\n  if (!isLock && inv.existing_drive_file_url) lines.push('🔗 PDF: ' + inv.existing_drive_file_url);\n  if (!isLock) lines.push('', 'لو عايز تعيد إرسالها استخدم زرار Resend من CRM/Reminder بدل رفعها كفاتورة جديدة.');\n  const text = lines.join('\\n');\n  return chatIds.map((chatId) => ({ json: { ...inv, telegram_chat_id: chatId, telegram_text: text } }));"
+      },
+      "id": "201c3d3c-4141-478b-a1f1-bdacb7132d85",
+      "name": "📣 Build Duplicate Invoice Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2560,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { chat_id: $json.telegram_chat_id, text: $json.telegram_text, disable_web_page_preview: true } }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "6f960bb2-01da-4359-8cdc-6a9e05bbb452",
+      "name": "⚠️ Telegram: Invoice Already Exists",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2864,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst current = $input.first()?.json || {};\nconst inv = $('📂 Finalize Customer Folder').first().json;\nconst errorText = current.error?.message || current.error || current.message || current.description || '';\n\nif (errorText || !current.id) {\n  return [{ json: {\n    ...inv,\n    ok: false,\n    upload_failed: true,\n    upload_error: String(errorText || 'Google Drive upload did not return a file id').slice(0, 700),\n  } }];\n}\n\nreturn [{ json: { ...current, ok: true } }];\n"
+      },
+      "id": "d2d52d71-2e1d-4f8d-aa8f-e020db09f399",
+      "name": "🧪 Check Drive Upload Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5872,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "drive-upload-ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f5362d05-d2e3-436f-be21-ca731836cc93",
+      "name": "✅ Drive Upload OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6160,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nconst chatIds = [...new Set([inv.chatId, inv.callback_chat_id, inv.telegram_submitter_chat_id, inv.telegram_admin_chat_id, $env.ADMIN_CHAT_ID].filter(Boolean).map(String))];\nconst where = inv.central_archive_failed ? 'النسخ إلى فولدر كل الفواتير' : 'رفع PDF على Google Drive';\nconst text = [\n  '❌ فشل ' + where + '.',\n  '',\n  '📄 Invoice #' + (inv.invoice_number || '—'),\n  '👤 ' + (inv.customer_name || '—'),\n  '📧 ' + (inv.customer_email || '—'),\n  '',\n  'Error:',\n  inv.upload_error || 'Unknown Google Drive error',\n  '',\n  'لم يتم إرسال الإيميل للعميل. راجع Google Drive credentials/folder permissions.',\n].join('\\n');\nreturn chatIds.map((chatId) => ({ json: { ...inv, telegram_chat_id: chatId, telegram_text: text } }));"
+      },
+      "id": "8c4856a4-b358-4358-9073-ef2be8a604fe",
+      "name": "📣 Build Drive Upload Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7360,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "e9490d37-0797-4094-aa43-3cd28f1e6b00",
+      "name": "❌ Telegram: Drive Upload Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        7664,
+        1056
+      ],
+      "webhookId": "c14ef91a-9996-4ce5-87d6-a99fd4188b31",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const current = $input.first()?.json || {};\nconst rec = $('🧪 Ensure Drive File ID').first().json;\nconst errorText = current.error?.message || current.error || current.message || current.description || '';\nif (errorText) return [{ json: { ...rec, ok: false, email_failed: true, email_error: String(errorText).slice(0, 700) } }];\nreturn [{ json: { ...rec, ...current, sent_at: rec.sent_at || new Date().toISOString(), ok: true } }];"
+      },
+      "id": "abcd0cbf-c2a6-4fb3-9224-d77e07672784",
+      "name": "🧪 Check Email Send Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10960,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "email-ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "903e0e3e-c4f2-4cb0-bdc5-2d6af5866b4b",
+      "name": "✅ Email Sent OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        11264,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rec = $input.first().json;\n  const NL = String.fromCharCode(10);\n  const chatIds = [...new Set([rec.chatId, rec.callback_chat_id, rec.telegram_submitter_chat_id, rec.telegram_admin_chat_id, $env.ADMIN_CHAT_ID].filter(Boolean).map(String))];\n  const text = [\n    '❌ Email failed. No final CRM record was created.',\n    '',\n    '📄 Invoice #' + (rec.invoice_number || '—'),\n    '👤 ' + (rec.customer_name || '—'),\n    '📧 ' + (rec.customer_email || '—'),\n    '💰 ' + (rec.currency || 'EUR') + ' ' + (rec.total || '—'),\n    '🔗 PDF uploaded: ' + (rec.drive_file_url || '—'),\n    '🔗 Mollie link created: ' + (rec.mollie_checkout || '—'),\n    '',\n    'Error:',\n    rec.email_error || 'Unknown email error',\n    '',\n    'راجع SMTP credentials أو إيميل العميل.'\n  ].join(NL);\n  return chatIds.map((chatId) => ({ json: { ...rec, telegram_chat_id: chatId, telegram_text: text } }));"
+      },
+      "id": "77707745-544f-405b-8020-e5a4b8f27d0c",
+      "name": "📣 Build Email Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11568,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a581c220-62cc-4334-9ebf-9d7b5d26119b",
+      "name": "❌ Telegram: Email Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        11872,
+        752
+      ],
+      "webhookId": "17e036fc-2ef1-461d-9130-a6eb1bb724d9",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "💰 Paid Upfront?",
+              "leftValue": "={{ $json.paid_upfront === true || $json.human_review_status === \"paid_upfront\" }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "db027fab-b956-4ebc-a195-b86fd8029e77",
+      "name": "💰 Paid Upfront?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        8272,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('📎 Add Drive Info').first().json;\nconst email = inv.customer_email || null;\nconst email_valid = !!(email && /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email));\nconst now = new Date().toISOString();\ntry { const store = $getWorkflowStaticData('global'); if (store.pendingInvoices && inv.review_id) delete store.pendingInvoices[inv.review_id]; } catch (e) {}\nreturn [{ json: { invoice_number: inv.invoice_number, mollie_payment_id: null, mollie_checkout: null, payment_link_created_at: null, payment_link_expires_at: null, customer_name: inv.customer_name, customer_code: inv.customer_code || null, customer_email: email, customer_phone: inv.customer_phone || null, customer_address: inv.customer_address || null, customer_folder_id: inv.customer_folder_id || null, total: Number(inv.total), currency: inv.currency || 'EUR', invoice_date: inv.invoice_date || null, due_date: inv.due_date || null, status: 'paid', paid_at: now, sent_at: now, drive_file_url: inv.driveFileUrl || inv.drive_file_url || null, drive_file_id: inv.driveFileId || inv.drive_file_id || null, central_drive_file_id: inv.central_drive_file_id || null, central_drive_file_url: inv.central_drive_file_url || null, central_archive_folder_id: inv.central_archive_folder_id || $env.CENTRAL_INVOICE_FOLDER_ID || '1_vjpelJsqmkGC7PgAht2EyDrKzIvFXUn', drive_file_name: inv.drive_file_name || null, reminder_count: 0, chatId: inv.chatId || inv.callback_chat_id || inv.userId || null, userId: inv.userId || inv.callback_from_user_id || null, review_id: inv.review_id || null, email_valid, paid_upfront: true, telegram_submitter_chat_id: inv.telegram_submitter_chat_id || inv.chatId || null, telegram_admin_chat_id: inv.telegram_admin_chat_id || $env.ADMIN_CHAT_ID || null, telegram_approved_by_user_id: inv.telegram_approved_by_user_id || inv.callback_from_user_id || null } }];"
+      },
+      "id": "b8d407c6-4a14-4e60-915b-a8936047dd1e",
+      "name": "🗃️ Prepare Paid Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8560,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "98469fa9-1a4b-421b-a4f1-024f4e566931",
+      "name": "📨 Telegram: No Valid Email",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        10960,
+        752
+      ],
+      "webhookId": "e7f48d0e-bc11-4796-9d37-4d4c91cc7b7b",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const root = $input.first().json || {};\nconst msg = root.message || root.callback_query?.message || {};\nconst from = root.message?.from || root.callback_query?.from || {};\nconst chatId = msg.chat?.id || root.message?.chat?.id || null;\nconst userId = from.id || null;\n\n// SECURITY: fail closed. If no allow-list/admin ID is configured, nobody is accepted.\n// Include ADMIN_CHAT_ID as a safe fallback so the configured admin can still operate the bot.\nconst allowedSources = [\n  $env.ALLOWED_TELEGRAM_USER_IDS,\n  $env.ALLOWED_TELEGRAM_CHAT_IDS,\n  $env.ADMIN_CHAT_ID,\n].filter(Boolean).map(String);\n\nconst allowed = [...new Set(\n  allowedSources\n    .flatMap((value) => value.split(','))\n    .map((x) => x.trim())\n    .filter(Boolean)\n)];\n\nconst senderValues = [chatId, userId].filter(Boolean).map(String);\nconst sender_allowed = allowed.length > 0 && senderValues.some((x) => allowed.includes(x));\n\nreturn [{\n  json: {\n    ...root,\n    sender_allowed,\n    telegram_chat_id: chatId,\n    telegram_user_id: userId,\n    telegram_allowlist_configured: allowed.length > 0,\n    unauthorized_text: [\n      '🚫 Unauthorized Telegram sender.',\n      '',\n      'Chat ID: ' + (chatId || '—'),\n      'User ID: ' + (userId || '—'),\n      '',\n      allowed.length\n        ? 'لو ده مستخدم صحيح، ضيف الـID في ALLOWED_TELEGRAM_USER_IDS / ALLOWED_TELEGRAM_CHAT_IDS.'\n        : '⚠️ مفيش Telegram allow-list متظبط. اضبط ALLOWED_TELEGRAM_USER_IDS أو ADMIN_CHAT_ID أولاً.'\n    ].join('\\n'),\n  },\n}];"
+      },
+      "id": "119994ad-3232-4b06-a1fe-003bf5c44600",
+      "name": "🛡️ Check Telegram Sender",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2848,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "telegram-sender-allowed",
+              "leftValue": "={{ $json.sender_allowed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "53433e9b-3392-4406-91fd-dfe82f0706b5",
+      "name": "✅ Telegram Sender Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -2544,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id || $env.ADMIN_CHAT_ID }}",
+        "text": "={{ $json.unauthorized_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "e865e73a-16a7-4fef-a508-de09bc4f9f38",
+      "name": "🚫 Telegram: Unauthorized Sender",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -2240,
+        960
+      ],
+      "webhookId": "4550c1c1-da30-4e7b-9911-8eb5a0d724e7",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "ALTER TABLE invoices\n  ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ DEFAULT now(),\n  ADD COLUMN IF NOT EXISTS last_admin_reminder_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS next_admin_reminder_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS last_customer_reminder_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS payment_link_created_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS payment_link_expires_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS customer_phone TEXT,\n  ADD COLUMN IF NOT EXISTS customer_folder_id TEXT,\n  ADD COLUMN IF NOT EXISTS telegram_submitter_chat_id TEXT,\n  ADD COLUMN IF NOT EXISTS telegram_admin_chat_id TEXT,\n  ADD COLUMN IF NOT EXISTS central_drive_file_id TEXT,\n  ADD COLUMN IF NOT EXISTS central_drive_file_url TEXT,\n  ADD COLUMN IF NOT EXISTS central_archive_folder_id TEXT,\n  ADD COLUMN IF NOT EXISTS drive_file_name TEXT,\n  ADD COLUMN IF NOT EXISTS telegram_approved_by_user_id TEXT;\n\nCREATE TABLE IF NOT EXISTS invoice_processing_locks (\n  invoice_number TEXT PRIMARY KEY,\n  locked_by TEXT,\n  locked_at TIMESTAMPTZ NOT NULL DEFAULT now(),\n  locked_until TIMESTAMPTZ NOT NULL DEFAULT now() + interval '15 minutes'\n);\n\nCREATE TABLE IF NOT EXISTS invoice_pending_reviews (\n  review_id TEXT PRIMARY KEY,\n  payload JSONB NOT NULL,\n  saved_at TIMESTAMPTZ NOT NULL DEFAULT now(),\n  expires_at TIMESTAMPTZ NOT NULL DEFAULT now() + interval '7 days'\n);\n\nDELETE FROM invoice_processing_locks WHERE locked_until < now();\nDELETE FROM invoice_pending_reviews WHERE expires_at < now();\n\nSELECT true AS schema_ready;",
+        "options": {}
+      },
+      "id": "d5e9769d-d582-48e4-8d7b-e69d7e82c5fa",
+      "name": "🧱 Ensure Invoice Schema + Locks",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        -2240,
+        528
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const original = $('🛡️ Check Telegram Sender').first().json;\nreturn [{ json: original }];"
+      },
+      "id": "a9a50f69-a3f5-4a23-a2cd-53b1687593c1",
+      "name": "🔁 Restore Telegram Input After Schema",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1936,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\n      const safeReview = String(inv.review_id || '').replace(/'/g, \"''\");\n      const payload = JSON.stringify(inv).replace(/'/g, \"''\");\n      return [{\n        json: {\n          ...inv,\n          sql_save_pending_review:\n            \"INSERT INTO invoice_pending_reviews (review_id, payload, saved_at, expires_at) VALUES ('\" +\n            safeReview +\n            \"', '\" +\n            payload +\n            \"'::jsonb, now(), now() + interval '7 days') ON CONFLICT (review_id) DO UPDATE SET payload = EXCLUDED.payload, saved_at = now(), expires_at = now() + interval '7 days'; SELECT true AS saved;\",\n        },\n      }];"
+      },
+      "id": "bf8c3f4c-164a-481b-a58f-cb8a55a55210",
+      "name": "🧱 Build Save Pending Review SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1664,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql_save_pending_review }}",
+        "options": {}
+      },
+      "id": "a2675328-e688-4c67-836e-0f080a0d8bb2",
+      "name": "🗄️ Save Pending Review",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1968,
+        1184
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql_load_pending_review }}",
+        "options": {}
+      },
+      "id": "e5c2413b-ce86-4a29-a6dc-994c1802d6db",
+      "name": "🗄️ Load Pending Review",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        -736,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('🧾 Parse Approval Callback').first().json;\n      const row = $input.first().json || {};\n      const payload = row.payload || row.Payload || null;\n      let dbInv = null;\n      if (payload && typeof payload === 'object') dbInv = payload;\n      if (payload && typeof payload === 'string') {\n        try { dbInv = JSON.parse(payload); } catch (e) {}\n      }\n      const inv = parsed.found_static ? parsed : (dbInv || {});\n      const found = parsed.found_static || !!dbInv;\n      return [{\n        json: {\n          ...inv,\n          found,\n          found_static: parsed.found_static,\n          found_db: !!dbInv,\n          decision: parsed.decision,\n          paid_upfront: parsed.paid_upfront,\n          review_id: parsed.review_id,\n          callback_query_id: parsed.callback_query_id,\n          callback_chat_id: parsed.callback_chat_id,\n          callback_message_id: parsed.callback_message_id,\n          callback_from_user_id: parsed.callback_from_user_id,\n          callback_data: parsed.callback_data,\n          telegram_submitter_chat_id: inv.telegram_submitter_chat_id || inv.chatId || parsed.callback_chat_id || null,\n          telegram_admin_chat_id: inv.telegram_admin_chat_id || $env.ADMIN_CHAT_ID || null,\n          telegram_approved_by_user_id: parsed.callback_from_user_id || null,\n          human_review_status: parsed.human_review_status,\n        },\n      }];"
+      },
+      "id": "7f3ecfd4-3102-48b6-a0b5-678911540397",
+      "name": "🔁 Merge Pending Review Source",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ \"DELETE FROM invoice_pending_reviews WHERE review_id = '\" + String($json.review_id || '').replace(/'/g, \"''\") + \"';\" }}",
+        "options": {}
+      },
+      "id": "91cdb554-0721-43dc-bc6f-2db16ef2ec46",
+      "name": "🧹 Delete Pending Review",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1360,
+        -432
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "mollie-link-ok",
+              "leftValue": "={{ $json.ok === true && !$json.mollie_failed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "436fe035-36cd-4a36-bb47-70b5a64b8fc7",
+      "name": "✅ Mollie Link OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        9168,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\n      const chatIds = [...new Set([inv.chatId, inv.callback_chat_id, inv.telegram_submitter_chat_id, inv.telegram_admin_chat_id, $env.ADMIN_CHAT_ID].filter(Boolean).map(String))];\n      const text = [\n        '❌ Mollie payment link failed. No email was sent and no CRM record was created.',\n        '',\n        '📄 Invoice #' + (inv.invoice_number || '—'),\n        '👤 ' + (inv.customer_name || '—'),\n        '📧 ' + (inv.customer_email || '—'),\n        '💰 ' + (inv.currency || 'EUR') + ' ' + (inv.total || '—'),\n        '',\n        'Error:',\n        inv.mollie_error || 'Unknown Mollie error',\n      ].join('\\n');\n      return chatIds.map((chatId) => ({ json: { ...inv, telegram_chat_id: chatId, telegram_text: text } }));"
+      },
+      "id": "d638e275-f0f4-4e53-8a20-ffcf8563d688",
+      "name": "📣 Build Mollie Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9168,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "30344161-4137-4225-942e-a16a55af768f",
+      "name": "❌ Telegram: Mollie Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        9472,
+        912
+      ],
+      "webhookId": "93445707-31c9-4f08-8698-8f3301f546a6",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ (() => { let invoice = $json.invoice_number || ''; try { invoice = invoice || $('🧪 Ensure Drive File ID').first().json.invoice_number || ''; } catch (e) {} try { invoice = invoice || $('🧾 Build Existing Invoice Check').first().json.invoice_number || ''; } catch (e) {} return \"DELETE FROM invoice_processing_locks WHERE invoice_number = '\" + String(invoice).replace(/'/g, \"''\") + \"';\"; })() }}",
+        "options": {}
+      },
+      "id": "916362c3-46ba-475a-b370-945ff35867d4",
+      "name": "🔓 Release Processing Lock",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        13072,
+        1056
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('📂 Finalize Customer Folder').first().json;\nconst drive = $input.first().json || {};\nconst customerId = drive.id || drive.fileId || null;\nif (!customerId) {\n  return [{ json: {\n    ...inv,\n    ok: false,\n    upload_failed: true,\n    upload_error: 'Customer-folder upload succeeded path did not return a Google Drive file id.',\n  } }];\n}\nreturn [{ json: {\n  ...inv,\n  ok: true,\n  driveFileId: customerId,\n  driveFileUrl: drive.webViewLink || drive.webContentLink || ('https://drive.google.com/file/d/' + customerId + '/view'),\n  customer_drive_file_id: customerId,\n  customer_drive_file_url: drive.webViewLink || drive.webContentLink || ('https://drive.google.com/file/d/' + customerId + '/view'),\n  central_archive_folder_id: inv.central_archive_folder_id || $env.CENTRAL_INVOICE_FOLDER_ID || '1_vjpelJsqmkGC7PgAht2EyDrKzIvFXUn',\n  drive_file_name: inv.drive_file_name || drive.name || ('Invoice-' + (inv.invoice_number || 'unknown') + '.pdf'),\n} }];"
+      },
+      "id": "aafff086-cd3a-428a-b46a-a63aa9b0d006",
+      "name": "🧱 Build Central Archive Copy Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6464,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent($json.customer_drive_file_id || $json.driveFileId) + '/copy?fields=id,name,webViewLink,webContentLink' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { name: $json.drive_file_name, parents: [String($json.central_archive_folder_id || $env.CENTRAL_INVOICE_FOLDER_ID || '1_vjpelJsqmkGC7PgAht2EyDrKzIvFXUn')] } }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "50d3261a-085c-47d5-a648-b9e4c19fbb5b",
+      "name": "☁️ Drive: Copy to Central Archive",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6768,
+        240
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('🧱 Build Central Archive Copy Request').first().json;\nconst current = $input.first()?.json || {};\nconst errorText = current.error?.message || current.error || current.message || current.description || '';\nif (errorText || !current.id) {\n  return [{ json: {\n    ...base,\n    ok: false,\n    upload_failed: true,\n    central_archive_failed: true,\n    upload_error: String(errorText || 'Central archive copy did not return a file id').slice(0, 900),\n  } }];\n}\nreturn [{ json: {\n  ...base,\n  ok: true,\n  central_drive_file_id: current.id,\n  central_drive_file_url: current.webViewLink || current.webContentLink || ('https://drive.google.com/file/d/' + current.id + '/view'),\n  central_archive_folder_id: base.central_archive_folder_id,\n} }];"
+      },
+      "id": "bcd6a894-e520-4e47-ad43-aa21019b589e",
+      "name": "🧪 Check Central Archive Copy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7072,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "central-ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b2bdaa70-a284-4973-874f-bf2d6d3b0792",
+      "name": "✅ Central Archive OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7360,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.callback_query?.data && String($json.callback_query.data).startsWith('invoice_reminder|') }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d10a3c67-e277-43e2-84c9-a220caaa2304",
+      "name": "🔀 Is Reminder Callback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1648,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cb=$input.first().json.callback_query||{};const raw=String(cb.data||'');const parts=raw.split('|');const action=String(parts[1]||'').toLowerCase();let actionToken='';let invoiceNumber='';if(parts.length>=4){actionToken=String(parts[parts.length-1]||'').trim();invoiceNumber=parts.slice(2,-1).join('|').trim();}else{invoiceNumber=parts.slice(2).join('|').trim();}const allowed=['resend','snooze','paid'].includes(action);if(!allowed||!invoiceNumber)throw new Error('Invalid invoice reminder callback: '+raw);return[{json:{action,invoice_number:invoiceNumber,action_token:actionToken,callback_query_id:cb.id,callback_chat_id:cb.message?.chat?.id||null,callback_message_id:cb.message?.message_id||null,callback_from_user_id:cb.from?.id||null}}];"
+      },
+      "id": "f00a75f9-dad4-4d5b-b1c1-67c55a21c90c",
+      "name": "🧾 Parse Reminder Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1344,
+        -368
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/answerCallbackQuery' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { callback_query_id: $json.callback_query_id, text: '⏳ Actie wordt gecontroleerd...', show_alert: false } }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "a6ebf47a-135c-4081-9670-38a6463e2890",
+      "name": "📣 Telegram: Answer Reminder Callback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1040,
+        -368
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ String($env.WEBHOOK_URL || 'https://n8n.moodmee.nl/').replace(/\\/+$/, '') + '/webhook/invoice-reminder-action' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Reminder-Secret",
+              "value": "={{ (() => { const s=String($env.REMINDER_WEBHOOK_SECRET || '').trim(); if (s.length < 16) throw new Error('REMINDER_WEBHOOK_SECRET is missing or too short.'); return s; })() }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (() => { const p=$('🧾 Parse Reminder Callback').first().json; return { action:p.action, invoice_number:p.invoice_number, action_token:p.action_token, callback_chat_id:p.callback_chat_id, callback_from_user_id:p.callback_from_user_id }; })() }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "103d9680-1aa2-4117-8a6f-74e6b6cf5de0",
+      "name": "🔗 Forward Reminder Action",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -736,
+        -368
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.supportedFile }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "02c017f3-2c3f-4eda-abf3-04460ca1512a",
+      "name": "✅ Supported Invoice File?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -448,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ '⚠️ نوع الملف غير مدعوم.\\n\\nالملفات المسموحة للفواتير: PDF, JPG/JPEG, PNG, GIF, WEBP.\\n\\nالملف: ' + ($json.fileName || '—') + '\\nMIME: ' + ($json.mimeType || '—') }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "9f97aa72-d5f0-489c-9141-317a3959a6ef",
+      "name": "📤 Unsupported Invoice File",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -144,
+        1616
+      ],
+      "webhookId": "491e63c2-3ab4-41ae-89b5-82b8157d0016",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rec = $('🧪 Check Email Send Result').first().json;\nconst raw = $input.first().json || {};\nconst errorText = raw.error?.message || raw.error || raw.description || '';\nconst failed = !!errorText;\nreturn [{\n  json: {\n    ...rec,\n    ...(failed ? {} : raw),\n    ok: !failed,\n    db_upsert_failed: failed,\n    db_upsert_error: failed ? String(errorText).slice(0, 900) : null,\n  },\n}];"
+      },
+      "id": "bc7462f4-b78c-41cb-817f-f3d184c55b64",
+      "name": "🧪 Check DB Upsert Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11872,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "db-upsert-ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bde0f7b2-1366-4c6d-87d9-40fdb9edab2a",
+      "name": "✅ DB Upsert OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        12160,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rec = $input.first().json;\nconst NL = String.fromCharCode(10);\nconst chatIds = [...new Set([\n  rec.chatId,\n  rec.callback_chat_id,\n  rec.telegram_submitter_chat_id,\n  rec.telegram_admin_chat_id,\n  $env.ADMIN_CHAT_ID,\n].filter(Boolean).map(String))];\n\nconst text = [\n  '🚨 CRITICAL: Email sent but DB/CRM save failed',\n  '📄 #' + (rec.invoice_number || '—'),\n  '👤 ' + (rec.customer_name || '—'),\n  '📧 ' + (rec.customer_email || '—'),\n  '💰 ' + (rec.currency || 'EUR') + ' ' + (rec.total ?? '—'),\n  '',\n  'The customer email was already sent, but the invoice was NOT saved successfully in Postgres/CRM.',\n  'Drive file: ' + (rec.drive_file_url || '—'),\n  'Mollie: ' + (rec.mollie_checkout || '—'),\n  '',\n  'DB error: ' + (rec.db_upsert_error || 'Unknown database error'),\n].join(NL);\n\nreturn chatIds.map((chatId) => ({\n  json: { ...rec, telegram_chat_id: chatId, telegram_text: text },\n}));"
+      },
+      "id": "f92bde76-128a-452f-86ef-42a3e2062eb0",
+      "name": "📣 Build DB Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        12464,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "37099584-98a6-4ac0-8591-7bed2b03bee0",
+      "name": "❌ Telegram: DB Upsert Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        12768,
+        752
+      ],
+      "webhookId": "e0c75b99-3b2e-4383-aab3-0dc3800e975d",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $('🧾 Parse Reminder Callback').first().json;\nconst cur = $input.first()?.json || {};\nconst err = cur.error?.message || cur.error || ((Number(cur.statusCode || 0) >= 400) ? ('HTTP ' + cur.statusCode) : '');\nreturn [{ json: { ...p, bridge_ok: !err, bridge_error: err ? String(err).slice(0,700) : null } }];"
+      },
+      "id": "316521f1-74af-4b22-8217-20ef1e2a51d9",
+      "name": "🧪 Check Reminder Bridge Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        -368
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "email-ok",
+              "leftValue": "={{ $json.bridge_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "efdb58b4-5fb3-45c4-8093-670b5c3de16c",
+      "name": "✅ Reminder Bridge Reached?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -144,
+        -368
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const x=$input.first().json;const chatId=String(x.callback_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];return[{json:{telegram_chat_id:chatId,telegram_text:['❌ Reminder action service could not be reached','', 'Invoice: #'+(x.invoice_number||'—'),'Action: '+(x.action||'—'),'Error: '+(x.bridge_error||'Unknown transport error'),'','No reminder action was confirmed. Try again from the latest prompt after the service is available.'].join('\\n')}}];"
+      },
+      "id": "4d3dd952-2ad8-4834-a751-e57339d88266",
+      "name": "📣 Build Reminder Bridge Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        -624
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "68afda35-f73a-4a2e-8c0b-6c725956a6e5",
+      "name": "❌ Telegram: Reminder Bridge Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        464,
+        -624
+      ],
+      "webhookId": "17e036fc-2ef1-461d-9130-a6eb1bb724d9",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "📥 Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "🛡️ Check Telegram Sender",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Is Approval Callback?": {
+      "main": [
+        [
+          {
+            "node": "🧾 Parse Approval Callback",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🔍 Has File?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Parse Approval Callback": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Load Pending Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Telegram: Answer Callback": {
+      "main": [
+        [
+          {
+            "node": "🔁 Restore Callback Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔎 Pending Invoice Found?": {
+      "main": [
+        [
+          {
+            "node": "🔀 Human Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "⚠️ Telegram: Pending Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Human Approved?": {
+      "main": [
+        [
+          {
+            "node": "♻️ Use Approved Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🛑 Prepare Rejected Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "♻️ Use Approved Invoice": {
+      "main": [
+        [
+          {
+            "node": "🧾 Build Existing Invoice Check",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧹 Delete Pending Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🛑 Prepare Rejected Invoice": {
+      "main": [
+        [
+          {
+            "node": "📣 Build Rejected Telegram Recipients",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧹 Delete Pending Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Has File?": {
+      "main": [
+        [
+          {
+            "node": "💾 Get File Info",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📤 No File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💾 Get File Info": {
+      "main": [
+        [
+          {
+            "node": "✅ Supported Invoice File?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📡 Get File Path": {
+      "main": [
+        [
+          {
+            "node": "⬇️ Download File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⬇️ Download File": {
+      "main": [
+        [
+          {
+            "node": "🧱 Build LLM Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build LLM Request": {
+      "main": [
+        [
+          {
+            "node": "🌐 OpenRouter Extract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🌐 OpenRouter Extract": {
+      "main": [
+        [
+          {
+            "node": "🧮 Parse & Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧮 Parse & Validate": {
+      "main": [
+        [
+          {
+            "node": "💾 Store Pending Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "☁️ Drive: Upload": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Drive Upload Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📎 Add Drive Info": {
+      "main": [
+        [
+          {
+            "node": "✅ Valid Total?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💾 Store Pending Review": {
+      "main": [
+        [
+          {
+            "node": "🧱 Build Save Pending Review SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Build Review Message": {
+      "main": [
+        [
+          {
+            "node": "📨 Telegram: Review Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Valid Total?": {
+      "main": [
+        [
+          {
+            "node": "💰 Paid Upfront?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "⚠️ Manual Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💳 Mollie: Payment Link": {
+      "main": [
+        [
+          {
+            "node": "🗃️ Prepare Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗃️ Prepare Record": {
+      "main": [
+        [
+          {
+            "node": "✅ Mollie Link OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Upsert Invoice": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check DB Upsert Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📧 Has Email?": {
+      "main": [
+        [
+          {
+            "node": "Send an Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📨 No Email — Send Manually",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📨 No Email — Send Manually": {
+      "main": [
+        [
+          {
+            "node": "📨 Telegram: No Valid Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔓 Release Processing Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚠️ Manual Review": {
+      "main": [
+        [
+          {
+            "node": "📁 → Manual",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔓 Release Processing Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔁 Restore Callback Data": {
+      "main": [
+        [
+          {
+            "node": "🔎 Pending Invoice Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "☁️ Drive: Download Invoice Attachment": {
+      "main": [
+        [
+          {
+            "node": "📎 Prepare Email + WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send an Email": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Email Send Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📂 Prepare Customer Folder": {
+      "main": [
+        [
+          {
+            "node": "🔎 Drive: Find Customer Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔎 Drive: Find Customer Folder": {
+      "main": [
+        [
+          {
+            "node": "📂 Resolve Customer Folder Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📂 Resolve Customer Folder Search": {
+      "main": [
+        [
+          {
+            "node": "📂 Customer Folder Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📂 Customer Folder Exists?": {
+      "main": [
+        [
+          {
+            "node": "📂 Finalize Customer Folder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "➕ Drive: Create Customer Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "➕ Drive: Create Customer Folder": {
+      "main": [
+        [
+          {
+            "node": "📂 Use Created Customer Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📂 Use Created Customer Folder": {
+      "main": [
+        [
+          {
+            "node": "📂 Finalize Customer Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📂 Finalize Customer Folder": {
+      "main": [
+        [
+          {
+            "node": "☁️ Drive: Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📁 Keep in Customer Folder": {
+      "main": [
+        [
+          {
+            "node": "📣 Build Success Telegram Recipients",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔓 Release Processing Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📎 Prepare Email + WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "📧 Has Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📱 Has WhatsApp Number?": {
+      "main": [
+        [
+          {
+            "node": "📱 WhatsApp: Send Invoice Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📱 WhatsApp: Send Invoice Message": {
+      "main": [
+        [
+          {
+            "node": "📄 WhatsApp: Send Invoice PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📡 Get Approved File Path": {
+      "main": [
+        [
+          {
+            "node": "⬇️ Download Approved File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⬇️ Download Approved File": {
+      "main": [
+        [
+          {
+            "node": "🔁 Restore Approved Invoice File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔁 Restore Approved Invoice File": {
+      "main": [
+        [
+          {
+            "node": "📂 Prepare Customer Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Rejected Telegram Recipients": {
+      "main": [
+        [
+          {
+            "node": "🛑 Telegram: Rejected - No Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Success Telegram Recipients": {
+      "main": [
+        [
+          {
+            "node": "✅ Telegram: Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Ensure Drive File ID": {
+      "main": [
+        [
+          {
+            "node": "☁️ Drive: Download Invoice Attachment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Build Existing Invoice Check": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Check Existing Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Check Existing Invoice": {
+      "main": [
+        [
+          {
+            "node": "🧪 Merge Existing Check With Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Merge Existing Check With Invoice": {
+      "main": [
+        [
+          {
+            "node": "⚠️ Invoice Already Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚠️ Invoice Already Exists?": {
+      "main": [
+        [
+          {
+            "node": "📣 Build Duplicate Invoice Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📡 Get Approved File Path",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Duplicate Invoice Telegram": {
+      "main": [
+        [
+          {
+            "node": "⚠️ Telegram: Invoice Already Exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Drive Upload Result": {
+      "main": [
+        [
+          {
+            "node": "✅ Drive Upload OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Drive Upload OK?": {
+      "main": [
+        [
+          {
+            "node": "🧱 Build Central Archive Copy Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Drive Upload Failure Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Drive Upload Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Drive Upload Failed",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔓 Release Processing Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Email Send Result": {
+      "main": [
+        [
+          {
+            "node": "✅ Email Sent OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Email Sent OK?": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Upsert Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Email Failure Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Email Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Email Failed",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔓 Release Processing Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💰 Paid Upfront?": {
+      "main": [
+        [
+          {
+            "node": "🗃️ Prepare Paid Record",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "💳 Mollie: Payment Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗃️ Prepare Paid Record": {
+      "main": [
+        [
+          {
+            "node": "🧪 Ensure Drive File ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🛡️ Check Telegram Sender": {
+      "main": [
+        [
+          {
+            "node": "✅ Telegram Sender Allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Telegram Sender Allowed?": {
+      "main": [
+        [
+          {
+            "node": "🧱 Ensure Invoice Schema + Locks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🚫 Telegram: Unauthorized Sender",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Ensure Invoice Schema + Locks": {
+      "main": [
+        [
+          {
+            "node": "🔁 Restore Telegram Input After Schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔁 Restore Telegram Input After Schema": {
+      "main": [
+        [
+          {
+            "node": "🔀 Is Reminder Callback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build Save Pending Review SQL": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Save Pending Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Save Pending Review": {
+      "main": [
+        [
+          {
+            "node": "🧾 Build Review Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Load Pending Review": {
+      "main": [
+        [
+          {
+            "node": "🔁 Merge Pending Review Source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔁 Merge Pending Review Source": {
+      "main": [
+        [
+          {
+            "node": "📣 Telegram: Answer Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Mollie Link OK?": {
+      "main": [
+        [
+          {
+            "node": "🧪 Ensure Drive File ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Mollie Failure Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Mollie Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Mollie Failed",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔓 Release Processing Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build Central Archive Copy Request": {
+      "main": [
+        [
+          {
+            "node": "☁️ Drive: Copy to Central Archive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "☁️ Drive: Copy to Central Archive": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Central Archive Copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Central Archive Copy": {
+      "main": [
+        [
+          {
+            "node": "✅ Central Archive OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Central Archive OK?": {
+      "main": [
+        [
+          {
+            "node": "📎 Add Drive Info",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Drive Upload Failure Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Is Reminder Callback?": {
+      "main": [
+        [
+          {
+            "node": "🧾 Parse Reminder Callback",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🔀 Is Approval Callback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Parse Reminder Callback": {
+      "main": [
+        [
+          {
+            "node": "📣 Telegram: Answer Reminder Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Telegram: Answer Reminder Callback": {
+      "main": [
+        [
+          {
+            "node": "🔗 Forward Reminder Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Supported Invoice File?": {
+      "main": [
+        [
+          {
+            "node": "📡 Get File Path",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📤 Unsupported Invoice File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check DB Upsert Result": {
+      "main": [
+        [
+          {
+            "node": "✅ DB Upsert OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ DB Upsert OK?": {
+      "main": [
+        [
+          {
+            "node": "📁 Keep in Customer Folder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build DB Failure Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build DB Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: DB Upsert Failed",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🔓 Release Processing Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔗 Forward Reminder Action": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Reminder Bridge Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Reminder Bridge Result": {
+      "main": [
+        [
+          {
+            "node": "✅ Reminder Bridge Reached?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Reminder Bridge Reached?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "📣 Build Reminder Bridge Failure Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Reminder Bridge Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Reminder Bridge Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "6f2d883e-e10c-4d15-86ec-f9df0bebc1ec",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "570adb04eb640565249b7beb1ae8d52e39ec189561ea4070f34c10e410a0cb89"
+  },
+  "nodeGroups": [
+    {
+      "id": "066f2358-95f0-4e6a-b4d4-17c6dcc4f2c6",
+      "name": "01 Security Gate",
+      "nodeIds": [
+        "119994ad-3232-4b06-a1fe-003bf5c44600",
+        "53433e9b-3392-4406-91fd-dfe82f0706b5"
+      ]
+    },
+    {
+      "id": "f6683919-2a59-48e3-a32c-88fba9f0d65f",
+      "name": "02 Schema + Runtime Restore",
+      "nodeIds": [
+        "d5e9769d-d582-48e4-8d7b-e69d7e82c5fa",
+        "a9a50f69-a3f5-4a23-a2cd-53b1687593c1"
+      ]
+    },
+    {
+      "id": "829031d9-6512-40be-b2e8-1b2db88e754a",
+      "name": "03 Reminder Secure Bridge",
+      "nodeIds": [
+        "f00a75f9-dad4-4d5b-b1c1-67c55a21c90c",
+        "a6ebf47a-135c-4081-9670-38a6463e2890",
+        "103d9680-1aa2-4117-8a6f-74e6b6cf5de0",
+        "316521f1-74af-4b22-8217-20ef1e2a51d9",
+        "efdb58b4-5fb3-45c4-8093-670b5c3de16c"
+      ]
+    },
+    {
+      "id": "60058017-1be8-42c8-8083-50fd8deb385b",
+      "name": "04 Approval Callback Recovery",
+      "nodeIds": [
+        "4d7f4639-5b50-4dc1-9670-ed5662d74320",
+        "e5c2413b-ce86-4a29-a6dc-994c1802d6db",
+        "7f3ecfd4-3102-48b6-a0b5-678911540397",
+        "5c40a8a4-341d-4fdd-8d7a-cf79904fd3d8",
+        "9e8e2cf6-3f42-4daa-a6f2-7cf05bdb55b9",
+        "b087a85e-19d3-453c-85aa-38dccd64cb08"
+      ]
+    },
+    {
+      "id": "0eb87fed-7dc5-416a-9d26-ef9796d63c6f",
+      "name": "05 Rejection Handling",
+      "nodeIds": [
+        "677942ec-2bc1-45eb-a65a-94d0dd4b998c",
+        "fd9e18de-28df-4ac6-8dd6-5ee7a0566275",
+        "e57b320f-d9d5-411a-84fc-e932b6f52e92"
+      ]
+    },
+    {
+      "id": "96897eae-aa40-427a-8e0d-e19173a8e3b7",
+      "name": "06 Invoice Extraction + Review",
+      "nodeIds": [
+        "986db5b3-4087-4a05-abeb-974e1d056b30",
+        "0effdd12-59d1-472b-99fc-ea356a281705",
+        "43f44a4e-4473-4d64-9c46-8e3fcb4f5e94",
+        "1ed07f7c-3776-435e-8955-000275b43716",
+        "dd1fff0b-02b9-49f6-b6a5-67f6057dc268",
+        "9ef5cd6a-fbf1-4151-a81d-14a192d67ce8",
+        "bf8c3f4c-164a-481b-a58f-cb8a55a55210",
+        "a2675328-e688-4c67-836e-0f080a0d8bb2",
+        "8be53d2f-ad7e-46e8-8584-13677398ea27",
+        "257da67a-8038-44f9-9b94-e5cfba43c406"
+      ]
+    },
+    {
+      "id": "7d7f7065-cdf0-4a34-8754-cf1ebc8fea5f",
+      "name": "07 Duplicate + Processing Lock",
+      "nodeIds": [
+        "18667a5d-9b47-4568-828d-a6f43fb698e5",
+        "69465c43-b64b-49cc-9941-fd6dc205072e",
+        "273f56df-c183-45bc-839c-f56fe010ebae",
+        "7c754cef-16ec-4ff8-b3f8-74935b040c92"
+      ]
+    },
+    {
+      "id": "617735c8-8ef9-409b-933f-39f0124e4adc",
+      "name": "08 Approved File + Customer Folder",
+      "nodeIds": [
+        "fbc3cb6f-39d5-4cca-882e-8c3e58475cd3",
+        "b991f91c-b9bb-418e-a0df-d01c23ba7ee8",
+        "28e57fd3-79f6-49d0-a5d5-e6be6b3b96fe",
+        "cc578344-7269-4391-9b8f-702ae05d9e5e",
+        "98ca1727-ba05-488b-970e-8ef921ee4a5f",
+        "d9774091-eadd-4f92-9617-0240b3164169",
+        "438e4860-79a5-454f-8067-c199892b3438"
+      ]
+    },
+    {
+      "id": "235f1d5f-23ba-419d-aa7f-afb115d1b6a7",
+      "name": "09 Create Customer Folder",
+      "nodeIds": [
+        "88be58d8-cefc-43b8-a26c-9414950360ea",
+        "b6a451aa-b781-4221-ad6f-8efb5ba6f621"
+      ]
+    },
+    {
+      "id": "97e2fee1-8fb2-4658-a1d5-207209c3c7ce",
+      "name": "10 Customer Drive Upload",
+      "nodeIds": [
+        "beb773f1-b858-4461-9f94-7623f868c964",
+        "e006dd7d-e6ca-4a02-b82b-25c66abb2298",
+        "d2d52d71-2e1d-4f8d-aa8f-e020db09f399",
+        "f5362d05-d2e3-436f-be21-ca731836cc93"
+      ]
+    },
+    {
+      "id": "55edac2e-d53d-463d-9948-8aeb72c50bc9",
+      "name": "11 Central Archive",
+      "nodeIds": [
+        "aafff086-cd3a-428a-b46a-a63aa9b0d006",
+        "50d3261a-085c-47d5-a648-b9e4c19fbb5b",
+        "bcd6a894-e520-4e47-ad43-aa21019b589e",
+        "b2bdaa70-a284-4973-874f-bf2d6d3b0792"
+      ]
+    },
+    {
+      "id": "0045a4ff-2e10-4b57-bb09-357e7df07b91",
+      "name": "12 Mollie Payment Link",
+      "nodeIds": [
+        "68dbd13c-0f2b-4dc4-a167-66be5750c0fb",
+        "37b30372-2964-46c2-bdd0-1f637583a081",
+        "436fe035-36cd-4a36-bb47-70b5a64b8fc7"
+      ]
+    },
+    {
+      "id": "c12f1257-eb04-49cb-a6b8-22abe93578b3",
+      "name": "13 Email Preparation",
+      "nodeIds": [
+        "d37c55e2-c26d-4fd3-a0ae-4b236b2bf81c",
+        "4ee6547d-1c76-4b3a-8c49-88c5d277c8df",
+        "db4c1479-2f42-4599-8af2-7dab0c4f219d",
+        "04e8f011-0ca1-4faa-8c3b-ab01856adac2"
+      ]
+    },
+    {
+      "id": "c6d6d972-7948-443e-8fa3-ab7befbc9761",
+      "name": "14 Email Send + Verification",
+      "nodeIds": [
+        "4f0d2522-b418-46e5-88e1-f9dd4f13d087",
+        "abcd0cbf-c2a6-4fb3-9224-d77e07672784",
+        "903e0e3e-c4f2-4cb0-bdc5-2d6af5866b4b"
+      ]
+    },
+    {
+      "id": "f2722127-6c9b-47ac-854c-ee4db685f4df",
+      "name": "15 CRM Save",
+      "nodeIds": [
+        "e87ef98a-a545-4690-a48c-65d3c5087a69",
+        "bc7462f4-b78c-41cb-817f-f3d184c55b64",
+        "bde0f7b2-1366-4c6d-87d9-40fdb9edab2a"
+      ]
+    },
+    {
+      "id": "00690075-df74-40b9-8289-318649855953",
+      "name": "16 Final Success Notification",
+      "nodeIds": [
+        "b7c90eac-64eb-4f93-ab93-2e471a6dfca0",
+        "2c049f44-445c-4e36-9102-34a2ad1d448b",
+        "3d99b330-6465-4616-9e79-980ff6cf8167"
+      ]
+    },
+    {
+      "id": "8f319855-d667-453a-a914-7c0dcbb1a47f",
+      "name": "17 WhatsApp — Disabled",
+      "nodeIds": [
+        "70b6e412-e178-454b-9490-677f606740f8",
+        "41001969-2f15-40d8-a013-2c31378f8aac",
+        "d7b8d877-a7eb-48b5-90ce-57774db06e64"
+      ]
+    }
+  ],
+  "id": "FZllqYyzj5Rfe6tg",
+  "tags": []
+}

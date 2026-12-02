@@ -11,10 +11,10 @@
   "dependencies": {
     "jspdf": "4.2.1",
     "jspdf-autotable": "5.0.8",
-    "next": "15.3.4",
+    "next": "15.5.29",
     "pg": "8.16.3",
-    "react": "19.0.0",
-    "react-dom": "19.0.0"
+    "react": "19.1.10",
+    "react-dom": "19.1.10"
   },
   "devDependencies": {
     "@types/node": "22.15.30",
