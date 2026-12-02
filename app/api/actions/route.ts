@@ -2,6 +2,8 @@ import { randomBytes } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { callReminderAction, type ReminderAction } from '@/lib/n8n';
 import { query } from '@/lib/db';
+import { invoiceOptionalColumns, noEmailExpression } from '@/lib/schema';
+import type { DbTimestamp } from '@/lib/types';
 
 const allowedActions = new Set<ReminderAction>(['resend', 'snooze', 'paid']);
 const ACTION_CONFIRM_TIMEOUT_MS = 45000;
@@ -10,9 +12,27 @@ const ACTION_CONFIRM_INTERVAL_MS = 750;
 type InvoiceActionState = {
   status: string | null;
   reminder_count: number | null;
-  last_customer_reminder_at: string | null;
-  next_admin_reminder_at: string | null;
+  last_customer_reminder_at: DbTimestamp | null;
+  next_admin_reminder_at: DbTimestamp | null;
+  no_email: boolean | null;
 };
+
+/**
+ * node-postgres returns timestamptz as a NEW Date object on every read, so comparing
+ * two reads with === / !== is always 'different'. Compare epoch milliseconds instead.
+ */
+function timeMs(value: DbTimestamp | null | undefined) {
+  if (value === null || value === undefined || value === '') return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function reminderTimestampAdvanced(before: InvoiceActionState, after: InvoiceActionState) {
+  const afterMs = timeMs(after.last_customer_reminder_at);
+  if (afterMs === null) return false;
+  const beforeMs = timeMs(before.last_customer_reminder_at);
+  return beforeMs === null || afterMs > beforeMs;
+}
 
 function asCount(value: number | null | undefined) {
   const n = Number(value ?? 0);
@@ -20,12 +40,14 @@ function asCount(value: number | null | undefined) {
 }
 
 async function getInvoiceState(invoiceNumber: string) {
+  const noEmail = noEmailExpression(await invoiceOptionalColumns());
   const rows = await query<InvoiceActionState>(
     `SELECT
        status,
        reminder_count,
        last_customer_reminder_at,
-       next_admin_reminder_at
+       next_admin_reminder_at,
+       ${noEmail} AS no_email
      FROM invoices
      WHERE invoice_number = $1
      LIMIT 1`,
@@ -51,22 +73,15 @@ function actionCompleted(
   if (action === 'resend') {
     return (
       asCount(after.reminder_count) > asCount(before.reminder_count) ||
-      Boolean(
-        after.last_customer_reminder_at &&
-          after.last_customer_reminder_at !== before.last_customer_reminder_at,
-      )
+      reminderTimestampAdvanced(before, after)
     );
   }
 
   if (action === 'snooze') {
-    const next = after.next_admin_reminder_at
-      ? new Date(after.next_admin_reminder_at).getTime()
-      : 0;
-    const beforeNext = before.next_admin_reminder_at
-      ? new Date(before.next_admin_reminder_at).getTime()
-      : 0;
+    const next = timeMs(after.next_admin_reminder_at) ?? 0;
+    const beforeNext = timeMs(before.next_admin_reminder_at) ?? 0;
 
-    return Number.isFinite(next) && next > Date.now() && next > beforeNext;
+    return next > Date.now() && next > beforeNext;
   }
 
   return false;
@@ -166,6 +181,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Invoices saved without a customer e-mail (n8n v41) never got an e-mail or a
+    // payment link. Resend/Snooze cannot work for them; only Mark paid (and Delete).
+    if (before.no_email && action !== 'paid') {
+      return NextResponse.json(
+        {
+          error:
+            'This invoice was saved without a customer email, so it has no payment link and no reminders. Only Mark paid or Delete are available.',
+        },
+        { status: 409 },
+      );
+    }
+
     // The reminder workflow requires a one-time action token. CRM actions arm their
     // own short-lived token in the same columns used by Telegram buttons.
     // Overwriting an older token deliberately invalidates stale Telegram buttons.
@@ -248,8 +275,7 @@ export async function POST(request: NextRequest) {
     if (action === 'resend') {
       const reminderAdvanced =
         asCount(after.reminder_count) > asCount(before.reminder_count) ||
-        (after.last_customer_reminder_at &&
-          after.last_customer_reminder_at !== before.last_customer_reminder_at);
+        reminderTimestampAdvanced(before, after);
 
       if (!reminderAdvanced) {
         return NextResponse.json(
@@ -263,8 +289,8 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'snooze') {
-      const next = after.next_admin_reminder_at ? new Date(after.next_admin_reminder_at).getTime() : 0;
-      if (!Number.isFinite(next) || next <= Date.now()) {
+      const next = timeMs(after.next_admin_reminder_at) ?? 0;
+      if (next <= Date.now()) {
         return NextResponse.json(
           { error: 'Snooze did not complete. next_admin_reminder_at was not moved forward.' },
           { status: 502 },

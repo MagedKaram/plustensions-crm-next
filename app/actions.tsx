@@ -6,7 +6,16 @@ function sleep(ms: number) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-export function InvoiceActions({ invoiceNumber, status }: { invoiceNumber: string; status?: string | null }) {
+export function InvoiceActions({
+  invoiceNumber,
+  status,
+  noEmail = false,
+}: {
+  invoiceNumber: string;
+  status?: string | null;
+  /** Saved without a customer e-mail: Resend/Snooze can never work, so they are hidden. */
+  noEmail?: boolean;
+}) {
   const [loading, setLoading] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -123,10 +132,14 @@ export function InvoiceActions({ invoiceNumber, status }: { invoiceNumber: strin
   return (
     <div>
       <div className="actions invoice-actions">
-        <button className="btn small action-resend" disabled={!!loading} onClick={() => run('resend')}>
-          {loading === 'resend' ? 'Sending…' : 'Resend'}
-        </button>
-        <button className="btn small ghost action-snooze" disabled={!!loading} onClick={() => run('snooze')}>Snooze</button>
+        {noEmail ? null : (
+          <>
+            <button className="btn small action-resend" disabled={!!loading} onClick={() => run('resend')}>
+              {loading === 'resend' ? 'Sending…' : 'Resend'}
+            </button>
+            <button className="btn small ghost action-snooze" disabled={!!loading} onClick={() => run('snooze')}>Snooze</button>
+          </>
+        )}
         <button className="btn small success action-paid" disabled={!!loading} onClick={() => run('paid')}>Mark paid</button>
         <button className="btn small danger action-delete" disabled={!!loading} onClick={() => setConfirmDelete(true)}>Delete</button>
       </div>

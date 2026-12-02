@@ -47,14 +47,28 @@ export async function callReminderAction(
   return { ok: true, response: text || null };
 }
 
+// Customer-invoice delete. Receiver: n8n "CRM Delete Main Invoice v4" on
+// /webhook/invoice-delete-everywhere, payload {invoice_number, confirm}.
+// Goods/Expense deletes use a different contract and URL (lib/delete-everywhere.ts).
+const CUSTOMER_DELETE_PATH = '/webhook/invoice-delete-everywhere';
+
+export function customerDeleteUrl() {
+  // N8N_DELETE_INVOICE_WEBHOOK_URL is the legacy name. It is still honoured so an
+  // existing deployment keeps calling exactly the same receiver as before.
+  const direct =
+    process.env.N8N_CUSTOMER_DELETE_WEBHOOK_URL?.trim() ||
+    process.env.N8N_DELETE_INVOICE_WEBHOOK_URL?.trim();
+  if (direct) return direct;
+  const baseUrl = process.env.N8N_BASE_URL?.trim().replace(/\/+$/, '');
+  return baseUrl ? baseUrl + CUSTOMER_DELETE_PATH : '';
+}
+
 export async function callDeleteInvoice(invoiceNumber: string) {
-  const directUrl = process.env.N8N_DELETE_INVOICE_WEBHOOK_URL;
-  const baseUrl = process.env.N8N_BASE_URL?.replace(/\/+$/, '');
   const token = process.env.N8N_WEBHOOK_TOKEN || process.env.REMINDER_WEBHOOK_SECRET;
-  const url = directUrl || (baseUrl ? `${baseUrl}/webhook/crm-delete-invoice` : '');
+  const url = customerDeleteUrl();
 
   if (!url || !token) {
-    throw new Error('N8N_DELETE_INVOICE_WEBHOOK_URL or N8N_BASE_URL, plus N8N_WEBHOOK_TOKEN, are required');
+    throw new Error('N8N_CUSTOMER_DELETE_WEBHOOK_URL (or N8N_BASE_URL) plus N8N_WEBHOOK_TOKEN are required');
   }
 
   const response = await fetch(url, {

@@ -1,0 +1,811 @@
+{
+  "name": "Invoice Payment Status Checker Mollie v11 - Safe Alerts",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "cb4b70f1-0db1-4ce9-bff6-ae49c28b0a04",
+      "name": "▶️ Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -224,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "46704a6a-1427-47de-9df8-3b566f957c20",
+      "name": "⏰ Backup Check Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -224,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT invoice_number, mollie_payment_id, mollie_checkout, customer_name, customer_email, total, currency, status, reminder_count, drive_file_url FROM invoices WHERE status = 'pending' AND (COALESCE(btrim(mollie_payment_id), '') <> '' OR COALESCE(btrim(mollie_checkout), '') <> '') AND (payment_link_expires_at IS NULL OR payment_link_expires_at > now() - interval '3 days') ORDER BY COALESCE(payment_link_created_at, sent_at, invoice_date::timestamptz) DESC NULLS LAST LIMIT 100;",
+        "options": {}
+      },
+      "id": "d2164bd3-a23d-4156-ab53-a80aa2f9d48c",
+      "name": "🗄️ Get Pending Invoices",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        48,
+        784
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.paid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "id": "5f42d5dc-4eab-4fe2-8945-79bf1362583e"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b6fcd237-c331-4ace-92d6-cbe9d11715bd",
+      "name": "✅ Is Paid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1088,
+        784
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql_mark_paid }}",
+        "options": {}
+      },
+      "id": "5b1fbab7-6939-418a-a871-ac929877c1c8",
+      "name": "🗄️ Mark Invoice Paid",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1344,
+        672
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "98c5c73d-2d00-471e-aefa-f2c0b1f413a9",
+      "name": "🟡 Still Pending / No Payment",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1344,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const apiKey = $env.MOLLIE_API_KEY;\nif (!apiKey) {\n  throw new Error('Missing MOLLIE_API_KEY environment variable. Add it in Coolify then redeploy n8n.');\n}\n\nconst out = [];\nfor (const item of $input.all()) {\n  const inv = item.json;\n  const rawId = String(inv.mollie_payment_id || '').trim();\n  const checkout = String(inv.mollie_checkout || '').trim();\n\n  let id = rawId;\n\n  // Recover id from public checkout URL if needed.\n  if (!id && checkout) {\n    const m = checkout.match(/\\/payment\\/([^/?#]+)/i);\n    if (m) id = 'pl_' + m[1];\n  }\n\n  // Normalize payment-link public id to API id.\n  if (id && !id.startsWith('pl_') && !id.startsWith('tr_')) {\n    id = 'pl_' + id;\n  }\n\n  if (!id) continue;\n\n  let lookupType;\n  let mollie_lookup_url;\n\n  if (id.startsWith('pl_')) {\n    // Correct endpoint for payment links: list payments created from this link.\n    // Payment-link object itself may not expose a clear paid status.\n    lookupType = 'payment_link_payments';\n    mollie_lookup_url = 'https://api.mollie.com/v2/payment-links/' + encodeURIComponent(id) + '/payments?limit=50';\n  } else {\n    lookupType = 'single_payment';\n    mollie_lookup_url = 'https://api.mollie.com/v2/payments/' + encodeURIComponent(id);\n  }\n\n  out.push({\n    json: {\n      ...inv,\n      mollie_payment_id: id,\n      lookupType,\n      mollie_lookup_url,\n    },\n  });\n}\n\nreturn out;"
+      },
+      "id": "c8c5adba-2ff9-4671-bbe1-2e8ade70a471",
+      "name": "🧱 Build Mollie Lookup Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        784
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.mollie_lookup_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.MOLLIE_API_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "47d8978f-3c11-4f28-8aa9-2a60dec86b4b",
+      "name": "🌐 Mollie: Get Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        560,
+        784
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const lookupItems = $('🧱 Build Mollie Lookup Request').all();\nconst inputs = $input.all();\nconst out = [];\n\nfunction escSql(v) {\n  return String(v ?? '').replace(/'/g, \"''\");\n}\n\nfunction normalizeResponse(json) {\n  // n8n HTTP Request sometimes returns parsed JSON directly,\n  // and sometimes returns { data: \"{...json...}\" }.\n  let resp = json || {};\n\n  if (typeof resp === 'string') {\n    try { return JSON.parse(resp); } catch (e) { return { raw: resp }; }\n  }\n\n  if (typeof resp.data === 'string') {\n    try { return JSON.parse(resp.data); } catch (e) { return resp; }\n  }\n\n  if (resp.data && typeof resp.data === 'object') {\n    return resp.data;\n  }\n\n  if (typeof resp.body === 'string') {\n    try { return JSON.parse(resp.body); } catch (e) { return resp; }\n  }\n\n  if (resp.body && typeof resp.body === 'object') {\n    return resp.body;\n  }\n\n  return resp;\n}\n\nfunction getPaymentStatus(p) {\n  return String(p?.status || '').toLowerCase();\n}\n\nfunction isPaidPayment(p) {\n  return getPaymentStatus(p) === 'paid' || !!p?.paidAt || p?.isPaid === true;\n}\n\n// v11: never mark an invoice paid when Mollie's paid amount is lower than the\n// invoice total (0.005 tolerance) or when the currency differs.\nfunction toNumber(v) {\n  if (v === null || v === undefined) return null;\n  const s = String(v).trim();\n  if (!s) return null;\n  const n = Number(s);\n  return Number.isFinite(n) ? n : null;\n}\n\nfunction checkPaidAmount(payment, inv) {\n  if (!payment) return { ok: true, reason: 'no_paid_payment', paid_value: null, paid_currency: null };\n  const paidValue = toNumber(payment?.amount?.value);\n  const paidCurrency = String(payment?.amount?.currency || '').trim().toUpperCase();\n  const total = toNumber(inv.total);\n  const invCurrency = String(inv.currency || 'EUR').trim().toUpperCase();\n  const base = { paid_value: payment?.amount?.value ?? null, paid_currency: paidCurrency || null };\n  if (paidCurrency && paidCurrency !== invCurrency) return { ok: false, reason: 'currency_mismatch', ...base };\n  if (paidValue !== null && total !== null && paidValue < total - 0.005) return { ok: false, reason: 'amount_too_low', ...base };\n  return { ok: true, reason: paidValue === null || total === null ? 'amount_not_checked' : 'ok', ...base };\n}\n\nfor (let i = 0; i < inputs.length; i++) {\n  const inv = lookupItems[i]?.json || {};\n  const raw = inputs[i]?.json || {};\n  const resp = normalizeResponse(raw);\n\n  if (resp.error || String(resp.message || '').toLowerCase().includes('error')) {\n    out.push({ json: {\n      ...inv,\n      paid: false,\n      payment_check_status: 'api_error',\n      mollie_lookup_error: JSON.stringify(resp).slice(0, 1000),\n      mollie_debug_raw_keys: Object.keys(resp || {}).join(','),\n      payments_found: 0,\n      sql_mark_paid: null,\n    }});\n    continue;\n  }\n\n  let payments = [];\n\n  if (inv.lookupType === 'payment_link_payments') {\n    payments = resp?._embedded?.payments || resp?.payments || [];\n  } else {\n    payments = resp && Object.keys(resp).length ? [resp] : [];\n  }\n\n  if (!Array.isArray(payments)) payments = [];\n\n  const paidPayment = payments.find(isPaidPayment) || null;\n  const latestPayment = paidPayment || payments[0] || null;\n  const latestStatus = latestPayment\n    ? (latestPayment.status || (latestPayment.paidAt ? 'paid' : 'unknown'))\n    : 'no_payment_started';\n\n  const amountCheck = checkPaidAmount(paidPayment, inv);\n  const paid = !!paidPayment && amountCheck.ok;\n  const actualPaymentId = latestPayment?.id || null;\n  const paidAt = paidPayment?.paidAt || null;\n\n  out.push({ json: {\n    ...inv,\n    paid,\n    payment_check_status: paid ? 'paid' : (paidPayment && !amountCheck.ok ? 'amount_mismatch' : latestStatus),\n    amount_check: amountCheck.reason,\n    mollie_paid_amount: amountCheck.paid_value,\n    mollie_paid_currency: amountCheck.paid_currency,\n    mollie_actual_payment_id: actualPaymentId,\n    paid_at: paidAt,\n    payments_found: payments.length,\n    mollie_raw_status: latestStatus,\n    mollie_debug_response_keys: Object.keys(resp || {}).join(','),\n    sql_mark_paid: paid\n      ? `UPDATE invoices SET status = 'paid', paid_at = COALESCE(paid_at, NULLIF('${escSql(paidAt)}','')::timestamptz, now()), mollie_payment_id = COALESCE(NULLIF('${escSql(actualPaymentId)}',''), mollie_payment_id), next_admin_reminder_at = NULL WHERE invoice_number = '${escSql(inv.invoice_number)}' AND status <> 'paid' RETURNING invoice_number, customer_name, customer_email, total, currency, status, mollie_payment_id, paid_at;`\n      : null,\n  }});\n}\n\nreturn out;"
+      },
+      "id": "3d32b489-d9bb-4eaf-aab3-e3de910d7d71",
+      "name": "🧮 Parse Mollie Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        816,
+        784
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.ADMIN_CHAT_ID }}",
+        "text": "={{ '✅ Payment received!\\n📄 Invoice #' + ($json.invoice_number || '—') + '\\n👤 ' + ($json.customer_name || '—') + '\\n📧 ' + ($json.customer_email || '—') + '\\n💰 ' + ($json.currency || 'EUR') + ' ' + ($json.total || '—') + '\\n💳 Mollie payment: ' + ($json.mollie_payment_id || '—') + '\\n✅ Status: ' + ($json.status || 'paid') }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1824,
+        672
+      ],
+      "id": "731d7bf9-6b3f-4582-8489-3c94815677dd",
+      "name": "📲 Telegram: Paid Found Safe",
+      "webhookId": "d33dbcdf-6ae8-4470-af3a-d4eb7ddf996f",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-customer-email",
+              "leftValue": "={{ $json.customer_email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "20884518-c6da-47bf-a8ea-8e59850c8e5b",
+      "name": "📧 Has Customer Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2304,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "Plus Tensions <info@plustensions.nl>",
+        "toEmail": "={{ $json.customer_email }}",
+        "subject": "=Bedankt voor uw betaling - factuur {{$json.invoice_number}}",
+        "emailFormat": "both",
+        "text": "=Beste {{$json.customer_name || \"klant\"}},\n\nHartelijk dank voor uw betaling. Wij hebben de betaling voor factuur {{$json.invoice_number}} goed ontvangen.\n\nFactuurnummer: {{$json.invoice_number}}\nTotaalbedrag: {{$json.currency || \"EUR\"}} {{$json.total}}\n\nWe waarderen uw vertrouwen in Plus Tensions en helpen u graag weer bij uw volgende bestelling.\n\nHeeft u vragen over uw bestelling of wilt u opnieuw bestellen? Neem gerust contact met ons op.\n\nMet vriendelijke groet,\nPlus Tensions\nHanoidreef 124, 3564 HP Utrecht\ninfo@plustensions.nl",
+        "html": "=<!DOCTYPE html>\n<html lang=\"nl\" xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">\n  <title>Bedankt voor uw betaling</title>\n</head>\n<body style=\"margin:0;padding:0;background-color:#f4f4f5;-webkit-text-size-adjust:100%;\">\n  <span style=\"display:none;font-size:1px;color:#f4f4f5;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;\">\n    Uw betaling voor factuur {{$json.invoice_number}} is goed ontvangen. Bedankt namens Plus Tensions.\n  </span>\n  <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background-color:#f4f4f5;\">\n    <tr>\n      <td align=\"center\" style=\"padding:28px 12px;\">\n        <table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:600px;max-width:600px;background-color:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e6e6e9;\">\n\n          <tr>\n            <td style=\"background-color:#111111;padding:26px 32px;\">\n              <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\">\n                <tr>\n                  <td style=\"font-family:Arial,Helvetica,sans-serif;font-size:22px;font-weight:bold;color:#ffffff;letter-spacing:0.5px;\">+tensions</td>\n                  <td align=\"right\" style=\"font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#bbbbbb;\">Betaling ontvangen</td>\n                </tr>\n              </table>\n            </td>\n          </tr>\n\n          <tr>\n            <td style=\"padding:34px 32px 10px 32px;font-family:Arial,Helvetica,sans-serif;color:#222222;font-size:15px;line-height:1.65;\">\n              <p style=\"margin:0 0 16px 0;\">Beste {{$json.customer_name || \"klant\"}},</p>\n              <p style=\"margin:0 0 18px 0;\">\n                Hartelijk dank voor uw betaling. Wij hebben de betaling voor factuur\n                <strong>{{$json.invoice_number}}</strong> succesvol ontvangen.\n              </p>\n              <p style=\"margin:0 0 22px 0;\">\n                We waarderen uw vertrouwen in Plus Tensions en staan graag weer voor u klaar\n                bij uw volgende bestelling.\n              </p>\n            </td>\n          </tr>\n\n          <tr>\n            <td style=\"padding:0 32px;\">\n              <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background-color:#f7f7f8;border:1px solid #ececef;border-radius:10px;\">\n                <tr>\n                  <td style=\"padding:18px 22px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#444444;line-height:1.8;\">\n                    <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\">\n                      <tr>\n                        <td style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;\">Factuurnummer</td>\n                        <td align=\"right\" style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111111;font-weight:bold;\">{{$json.invoice_number}}</td>\n                      </tr>\n                      <tr>\n                        <td style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;padding-top:6px;\">Klant</td>\n                        <td align=\"right\" style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111111;font-weight:bold;padding-top:6px;\">{{$json.customer_name || \"—\"}}</td>\n                      </tr>\n                      <tr>\n                        <td style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#777777;padding-top:6px;\">Betaald bedrag</td>\n                        <td align=\"right\" style=\"font-family:Arial,Helvetica,sans-serif;font-size:16px;color:#14804a;font-weight:bold;padding-top:6px;\">{{$json.currency || \"EUR\"}} {{$json.total}}</td>\n                      </tr>\n                    </table>\n                  </td>\n                </tr>\n              </table>\n            </td>\n          </tr>\n\n\n\n          {{$env.THANK_YOU_GIF_URL ? '<tr><td align=\"center\" style=\"padding:26px 32px 4px 32px;\"><img src=\"' + $env.THANK_YOU_GIF_URL + '\" width=\"260\" alt=\"Bedankt\" style=\"display:block;width:260px;max-width:100%;height:auto;border-radius:12px;border:0;outline:none;text-decoration:none;\"></td></tr><tr><td align=\"center\" style=\"padding:0 32px 20px 32px;font-family:Arial,Helvetica,sans-serif;color:#777777;font-size:13px;line-height:1.5;\">Een kleine dankjewel van ons team.</td></tr>' : ''}}\n          <tr>\n            <td align=\"center\" style=\"padding:30px 32px 8px 32px;\">\n              <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" align=\"center\" style=\"margin:0 auto;\">\n                <tr>\n                  <td align=\"center\" bgcolor=\"#111111\" style=\"border-radius:12px;mso-padding-alt:15px 30px;\">\n                    <a href=\"mailto:info@plustensions.nl\" target=\"_blank\" style=\"display:inline-block;padding:15px 30px;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:bold;line-height:1.2;color:#ffffff;text-decoration:none;border-radius:12px;\">\n                      Neem contact met ons op\n                    </a>\n                  </td>\n                </tr>\n              </table>\n            </td>\n          </tr>\n\n          <tr>\n            <td style=\"padding:18px 32px 28px 32px;font-family:Arial,Helvetica,sans-serif;color:#555555;font-size:14px;line-height:1.7;\">\n              <p style=\"margin:0;\">\n                Heeft u vragen over uw bestelling of wilt u opnieuw bestellen? Stuur ons gerust een bericht.\n              </p>\n            </td>\n          </tr>\n\n          <tr>\n            <td style=\"padding:22px 32px 30px 32px;border-top:1px solid #ececef;font-family:Arial,Helvetica,sans-serif;color:#888888;font-size:12px;line-height:1.7;\">\n              <strong style=\"color:#555555;\">Plus Tensions</strong><br>\n              Hanoidreef 124, 3564 HP Utrecht, Nederland<br>\n              Tel: +31 6 24444693 &middot; info@plustensions.nl\n            </td>\n          </tr>\n\n        </table>\n      </td>\n    </tr>\n  </table>\n</body>\n</html>",
+        "options": {
+          "appendAttribution": false,
+          "replyTo": "info@plustensions.nl"
+        }
+      },
+      "id": "4c025ee2-8991-4d76-856a-d4779b8d2338",
+      "name": "📧 SMTP: Send Thank You Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2544,
+        672
+      ],
+      "webhookId": "d1a4aecf-327a-47d5-97ba-ead81bd03b1e",
+      "credentials": {
+        "smtp": {
+          "id": "nMNK3yxF7E15SiHc",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.ADMIN_CHAT_ID }}",
+        "text": "={{ '📧 Thank-you email sent.\\n📄 Invoice #' + ($('🧩 Restore Paid Invoice Row').item.json.invoice_number || '—') + '\\n👤 ' + ($('🧩 Restore Paid Invoice Row').item.json.customer_name || '—') + '\\n📧 ' + ($('🧩 Restore Paid Invoice Row').item.json.customer_email || '—') }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "d516fd67-49d9-4c5d-9a67-f7363a8f363f",
+      "name": "📲 Telegram: Thank You Email Sent",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2784,
+        560
+      ],
+      "webhookId": "c4a3cb61-0194-472b-acfb-752eae5fec2c",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mollie-payment-status",
+        "options": {}
+      },
+      "id": "eaf2e00a-d461-4221-9639-1568e3460234",
+      "name": "🌐 Mollie Payment Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "7ae75410-4922-4946-8019-6a17e8f0287a"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $json || {};\nconst body = data.body && typeof data.body === 'object' ? data.body : data;\nconst query = data.query || {};\nconst params = data.params || {};\nconst rawId = body.id || data.id || query.id || params.id || body.entityId || data.entityId;\nconst id = String(rawId || '').trim();\n// v11: only accept real Mollie payment / payment-link ids.\nif (!/^(tr|pl)_[A-Za-z0-9]{4,64}$/.test(id)) return [];\nconst lookupUrl = id.startsWith('pl_')\n  ? 'https://api.mollie.com/v2/payment-links/' + encodeURIComponent(id) + '/payments?limit=50'\n  : 'https://api.mollie.com/v2/payments/' + encodeURIComponent(id);\nreturn [{ json: { webhook_payment_id: id, webhook_lookup_type: id.startsWith('pl_') ? 'payment_link_payments' : 'single_payment', mollie_lookup_url: lookupUrl } }];"
+      },
+      "id": "7d0ade82-171f-4d5b-8e3a-1b3eb3365df7",
+      "name": "🧾 Parse Mollie Webhook",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.mollie_lookup_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.MOLLIE_API_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "a5899860-3b25-4c38-9b17-b533cad0c04a",
+      "name": "🌐 Mollie: Get Webhook Payment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const source = $('🧾 Parse Mollie Webhook').first().json;\nconst raw = $input.first()?.json || {};\nfunction escSql(v) { return String(v ?? '').replace(/'/g, \"''\"); }\nfunction scrub(v) {\n  return String(v ?? '')\n    .replace(/Bearer\\s+[A-Za-z0-9._~+\\/=-]+/gi, 'Bearer <redacted>')\n    .replace(/\\b(?:live|test|access)_[A-Za-z0-9]{8,}\\b/g, '<redacted>')\n    .replace(/bot\\d+:[A-Za-z0-9_-]+/g, 'bot<redacted>')\n    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g, '<email>');\n}\nfunction normalizeResponse(json) {\n  let resp = json || {};\n  if (typeof resp === 'string') { try { return JSON.parse(resp); } catch (e) { return { raw: resp }; } }\n  if (typeof resp.data === 'string') { try { return JSON.parse(resp.data); } catch (e) { return resp; } }\n  if (resp.data && typeof resp.data === 'object') return resp.data;\n  if (typeof resp.body === 'string') { try { return JSON.parse(resp.body); } catch (e) { return resp; } }\n  if (resp.body && typeof resp.body === 'object') return resp.body;\n  return resp;\n}\n// v11: the flows create \"Invoice #<nr> - <name>\" and \"Reminder invoice #<nr> - <name>\".\n// Use that exact format first, fall back to the old loose regex only if it fails.\nfunction invoiceFromText(value) {\n  const text = String(value || '');\n  const strict = text.match(/^(?:Reminder\\s+)?Invoice\\s+#(.+?)\\s+-\\s/i);\n  if (strict && strict[1].trim()) return strict[1].trim();\n  const match = text.match(/(?:invoice|factuur|reminder invoice)\\s*#?\\s*([A-Za-z0-9._-]+)/i);\n  return match ? match[1] : null;\n}\nfunction paymentLinkFromPayment(payment) {\n  const direct = payment.paymentLinkId || payment.paymentLink?.id || payment._embedded?.paymentLink?.id;\n  if (direct) return direct;\n  const href = payment._links?.paymentLink?.href || payment._links?.paymentlink?.href || '';\n  const match = String(href).match(/payment-links\\/([^/?#]+)/i);\n  return match ? match[1] : null;\n}\nfunction amountValue(a) {\n  return a && a.value !== undefined && a.value !== null ? String(a.value) : null;\n}\nconst SELECT_COLS = 'SELECT invoice_number, customer_name, customer_email, total, currency, status, mollie_payment_id, mollie_checkout, reminder_count, drive_file_url FROM invoices';\nconst resp = normalizeResponse(raw);\nif (resp.error || String(resp.message || '').toLowerCase().includes('error')) {\n  // v11: keep going (no DB match) so \"Build Webhook Paid Update\" can raise an api_error alert.\n  return [{ json: {\n    ...source,\n    paid: false,\n    payment_check_status: 'api_error',\n    mollie_lookup_error: scrub(JSON.stringify(resp)).slice(0, 1000),\n    sql_get_invoice: `${SELECT_COLS} WHERE false LIMIT 1;`,\n  } }];\n}\nlet payments = [];\nif (source.webhook_lookup_type === 'payment_link_payments') {\n  payments = resp?._embedded?.payments || resp?.payments || [];\n} else {\n  payments = resp && Object.keys(resp).length ? [resp] : [];\n}\nif (!Array.isArray(payments)) payments = [];\nconst paidPayment = payments.find((p) => String(p?.status || '').toLowerCase() === 'paid' || !!p?.paidAt || p?.isPaid === true) || null;\nconst latestPayment = paidPayment || payments[0] || {};\nconst status = latestPayment.status || (latestPayment.paidAt ? 'paid' : 'no_payment_started');\nconst paid = !!paidPayment;\nconst actualPaymentId = latestPayment.id || source.webhook_payment_id || null;\nconst paymentLinkId = paymentLinkFromPayment(latestPayment) || (String(source.webhook_payment_id || '').startsWith('pl_') ? source.webhook_payment_id : null);\nconst invoiceNumber = latestPayment.metadata?.invoice_number || latestPayment.metadata?.invoiceNumber || invoiceFromText(latestPayment.description) || null;\n\n// v11 matching: id matches (payment id / payment-link id / checkout token) win over\n// the invoice number parsed from the description.\nconst idConditions = [];\nfor (const id of [...new Set([paymentLinkId, source.webhook_payment_id, actualPaymentId].filter(Boolean).map(String))]) {\n  idConditions.push(`mollie_payment_id = '${escSql(id)}'`);\n}\nif (paymentLinkId) {\n  const token = String(paymentLinkId).replace(/^pl_/, '');\n  if (token) {\n    // mollie_checkout looks like https://.../payment/<token>  (pl_<token> is the API id).\n    idConditions.push(`split_part(split_part(split_part(COALESCE(mollie_checkout, ''), '/payment/', 2), '?', 1), '/', 1) = '${escSql(token)}'`);\n  }\n}\nconst conditions = [...idConditions];\nif (invoiceNumber) conditions.push(`invoice_number = '${escSql(invoiceNumber)}'`);\nconst where = conditions.length ? conditions.join(' OR ') : 'false';\nconst idMatch = idConditions.length ? `COALESCE((${idConditions.join(' OR ')}), false)` : 'false';\nconst amountSource = paidPayment || latestPayment;\nreturn [{ json: {\n  ...source,\n  paid,\n  payment_check_status: paid ? 'paid' : status,\n  invoice_number_from_mollie: invoiceNumber,\n  mollie_actual_payment_id: actualPaymentId,\n  mollie_payment_link_id: paymentLinkId,\n  paid_at: paidPayment?.paidAt || null,\n  payments_found: payments.length,\n  mollie_amount_value: amountValue(amountSource.amount),\n  mollie_amount_currency: amountSource.amount?.currency || null,\n  mollie_amount_refunded: amountValue(amountSource.amountRefunded),\n  mollie_amount_charged_back: amountValue(amountSource.amountChargedBack),\n  mollie_description: amountSource.description || null,\n  sql_get_invoice: `${SELECT_COLS} WHERE (${where}) ORDER BY ${idMatch} DESC, CASE WHEN status = 'pending' THEN 0 ELSE 1 END LIMIT 1;`\n} }];"
+      },
+      "id": "c0aab6c6-be0c-49b5-a254-e10f7191a464",
+      "name": "🧮 Parse Webhook Payment Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql_get_invoice }}",
+        "options": {}
+      },
+      "id": "56fee7ee-3e78-412d-bb42-e089e8816040",
+      "name": "🗄️ Get Invoice For Webhook Payment",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        960,
+        0
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('🧮 Parse Webhook Payment Status').first().json;\nconst inv = $input.first()?.json || {};\nfunction escSql(v) { return String(v ?? '').replace(/'/g, \"''\"); }\nfunction scrub(v) {\n  return String(v ?? '')\n    .replace(/Bearer\\s+[A-Za-z0-9._~+\\/=-]+/gi, 'Bearer <redacted>')\n    .replace(/\\b(?:live|test|access)_[A-Za-z0-9]{8,}\\b/g, '<redacted>')\n    .replace(/bot\\d+:[A-Za-z0-9_-]+/g, 'bot<redacted>')\n    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g, '<email>');\n}\nfunction toNumber(v) {\n  if (v === null || v === undefined) return null;\n  const s = String(v).trim();\n  if (!s) return null;\n  const n = Number(s);\n  return Number.isFinite(n) ? n : null;\n}\nconst dash = (v) => (v === null || v === undefined || String(v).trim() === '' ? '—' : String(v));\nconst found = String(inv.invoice_number ?? '').trim() !== '';\nconst molliePaid = parsed.paid === true;\nconst actualPaymentId = parsed.mollie_actual_payment_id || parsed.webhook_payment_id || '';\nconst paidCurrency = String(parsed.mollie_amount_currency || '').trim().toUpperCase();\nconst paidValue = toNumber(parsed.mollie_amount_value);\nconst paidAmountText = (parsed.mollie_amount_currency || '') + ' ' + dash(parsed.mollie_amount_value);\n\nconst alertKinds = [];\nlet markPaid = molliePaid;\nlet checkStatus = parsed.payment_check_status;\n\nif (parsed.payment_check_status === 'api_error') {\n  alertKinds.push('api_error');\n  markPaid = false;\n} else if (molliePaid && !found) {\n  alertKinds.push('paid_without_invoice');\n} else if (molliePaid && found) {\n  const invStatus = String(inv.status || '').trim().toLowerCase();\n  const storedId = String(inv.mollie_payment_id || '').trim();\n  if (invStatus === 'paid') {\n    if (storedId !== String(actualPaymentId).trim()) alertKinds.push('possible_double_payment');\n  } else {\n    const total = toNumber(inv.total);\n    const invCurrency = String(inv.currency || 'EUR').trim().toUpperCase();\n    const currencyDiffers = !!paidCurrency && paidCurrency !== invCurrency;\n    const tooLow = paidValue !== null && total !== null && paidValue < total - 0.005;\n    if (currencyDiffers || tooLow) {\n      alertKinds.push('amount_mismatch');\n      markPaid = false;\n      checkStatus = 'amount_mismatch';\n    }\n  }\n}\nif (molliePaid && ((toNumber(parsed.mollie_amount_refunded) || 0) > 0 || (toNumber(parsed.mollie_amount_charged_back) || 0) > 0)) {\n  alertKinds.push('refund_or_chargeback');\n}\n\nconst lines = [];\nif (alertKinds.length) {\n  lines.push('🚨 Mollie payment needs attention');\n  lines.push('Kind: ' + alertKinds.join(', '));\n  if (found) lines.push('📄 Invoice #' + dash(inv.invoice_number) + ' (' + dash(inv.status) + ')');\n  if (found) lines.push('👤 ' + dash(inv.customer_name));\n  if (found) lines.push('💰 Invoice total: ' + (inv.currency || 'EUR') + ' ' + dash(inv.total));\n  lines.push('💳 Mollie payment: ' + dash(actualPaymentId));\n  if (parsed.webhook_payment_id && parsed.webhook_payment_id !== actualPaymentId) lines.push('🔔 Webhook id: ' + parsed.webhook_payment_id);\n  for (const kind of alertKinds) {\n    if (kind === 'api_error') {\n      lines.push('⚠️ Mollie API lookup failed for webhook id ' + dash(parsed.webhook_payment_id) + '. Check the payment in the Mollie dashboard.');\n      lines.push('Error: ' + scrub(parsed.mollie_lookup_error || '').slice(0, 300));\n    } else if (kind === 'paid_without_invoice') {\n      lines.push('⚠️ Mollie says PAID but no invoice row matched. Nothing was updated.');\n      lines.push('💶 Paid: ' + paidAmountText);\n      lines.push('📝 Description: ' + dash(parsed.mollie_description));\n      if (parsed.invoice_number_from_mollie) lines.push('🔎 Invoice nr from Mollie: ' + parsed.invoice_number_from_mollie);\n    } else if (kind === 'possible_double_payment') {\n      lines.push('⚠️ Invoice is already PAID, but a different Mollie payment was paid (possible double payment).');\n      lines.push('Stored payment id: ' + dash(inv.mollie_payment_id));\n      lines.push('💶 New payment: ' + paidAmountText);\n    } else if (kind === 'amount_mismatch') {\n      lines.push('⚠️ Paid amount/currency does not match the invoice. Invoice was NOT marked paid.');\n      lines.push('💶 Paid: ' + paidAmountText);\n    } else if (kind === 'refund_or_chargeback') {\n      lines.push('↩️ Refunded: ' + dash(parsed.mollie_amount_refunded) + ' / Charged back: ' + dash(parsed.mollie_amount_charged_back));\n    }\n  }\n}\nconst alertFields = {\n  alert_kind: alertKinds[0] || '',\n  alert_kinds: alertKinds,\n  alert_text: alertKinds.length ? scrub(lines.join('\\n')).slice(0, 3500) : '',\n};\n\nif (!found) {\n  return [{ json: {\n    ...parsed,\n    paid: false,\n    payment_check_status: parsed.payment_check_status === 'api_error' ? 'api_error' : 'invoice_not_found',\n    sql_mark_paid: null,\n    ...alertFields,\n  } }];\n}\nconst paidAt = parsed.paid_at || '';\nreturn [{ json: {\n  ...inv,\n  paid: markPaid === true,\n  payment_check_status: checkStatus,\n  mollie_actual_payment_id: actualPaymentId,\n  webhook_payment_id: parsed.webhook_payment_id,\n  paid_at: parsed.paid_at,\n  ...alertFields,\n  sql_mark_paid: markPaid === true\n    ? `UPDATE invoices SET status = 'paid', paid_at = COALESCE(paid_at, NULLIF('${escSql(paidAt)}','')::timestamptz, now()), mollie_payment_id = COALESCE(NULLIF('${escSql(actualPaymentId)}',''), mollie_payment_id), next_admin_reminder_at = NULL WHERE invoice_number = '${escSql(inv.invoice_number)}' AND status <> 'paid' RETURNING invoice_number, customer_name, customer_email, total, currency, status, mollie_payment_id, paid_at;`\n    : null,\n} }];"
+      },
+      "id": "203bedad-d926-41be-8855-9f7baf9bcaa2",
+      "name": "🧱 Build Webhook Paid Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "row-updated-invoice-number",
+              "leftValue": "={{ String($json.invoice_number ?? '').trim() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1584,
+        672
+      ],
+      "id": "76e4496b-e815-439d-a0d4-19603fecb9e0",
+      "name": "🔎 Row updated?"
+    },
+    {
+      "parameters": {
+        "jsCode": "// v11: the admin Telegram alert replaces $json with the Telegram API response.\n// Restore the paid invoice row (from \"Row updated?\") for each item, using n8n\n// paired items; fall back to position only when the item counts line up.\nconst rows = $('🔎 Row updated?').all();\nconst inputs = $input.all();\nconst out = [];\nfor (let i = 0; i < inputs.length; i++) {\n  let row = null;\n  try { row = $('🔎 Row updated?').itemMatching(i)?.json || null; } catch (e) { row = null; }\n  if (!row && inputs.length === rows.length) row = rows[i]?.json || null;\n  if (!row || String(row.invoice_number ?? '').trim() === '') continue;\n  const tg = inputs[i]?.json || {};\n  out.push({ json: { ...row, admin_paid_alert_failed: !!tg.error }, pairedItem: { item: i } });\n}\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2064,
+        672
+      ],
+      "id": "b1128461-9ad6-45b9-a846-4e102e999f25",
+      "name": "🧩 Restore Paid Invoice Row"
+    },
+    {
+      "parameters": {
+        "jsCode": "// v11: SMTP error output -> admin alert. No customer e-mail address in the text.\nfunction noEmail(v) {\n  return String(v ?? '').replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g, '<email>');\n}\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  let row = {};\n  try { row = $('🧩 Restore Paid Invoice Row').itemMatching(i)?.json || {}; } catch (e) { row = {}; }\n  const err = items[i]?.json?.error;\n  const reason = typeof err === 'string' ? err : (err?.message || items[i]?.error?.message || '');\n  const text = [\n    '⚠️ Thank-you email FAILED (invoice is marked paid).',\n    '📄 Invoice #' + (row.invoice_number || '—'),\n    '👤 ' + (row.customer_name || '—'),\n    reason ? 'Reason: ' + noEmail(reason).slice(0, 200) : null,\n  ].filter(Boolean).join('\\n');\n  out.push({ json: { invoice_number: row.invoice_number || null, customer_name: row.customer_name || null, alert_text: text }, pairedItem: { item: i } });\n}\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2784,
+        784
+      ],
+      "id": "6e70956c-84d6-446d-adea-a1cf17d83b03",
+      "name": "🧱 Build Thank-you Failure Alert"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.ADMIN_CHAT_ID }}",
+        "text": "={{ $json.alert_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3024,
+        784
+      ],
+      "id": "bc70b32e-2ba1-40f6-a2a1-52e48726f4bd",
+      "name": "📲 Telegram: Thank-you Email Failed",
+      "webhookId": "394e16a5-aab1-463b-a46f-76359478440d",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "needs-attention-alert-kind",
+              "leftValue": "={{ String($json.alert_kind ?? '').trim() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        -208
+      ],
+      "id": "ae385e33-ceb2-46fc-a479-2670c16af45d",
+      "name": "🚨 Needs Attention?"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.ADMIN_CHAT_ID }}",
+        "text": "={{ $json.alert_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1680,
+        -208
+      ],
+      "id": "5ce5ec47-dc36-47f7-a997-8b62bcfe4b53",
+      "name": "📲 Telegram: Mollie Payment Needs Attention",
+      "webhookId": "09ea10a6-82bd-43e6-a0c2-76f9ae374440",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "▶️ Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Get Pending Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Get Pending Invoices": {
+      "main": [
+        [
+          {
+            "node": "🧱 Build Mollie Lookup Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Is Paid?": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Mark Invoice Paid",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🟡 Still Pending / No Payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build Mollie Lookup Request": {
+      "main": [
+        [
+          {
+            "node": "🌐 Mollie: Get Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🌐 Mollie: Get Status": {
+      "main": [
+        [
+          {
+            "node": "🧮 Parse Mollie Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧮 Parse Mollie Status": {
+      "main": [
+        [
+          {
+            "node": "✅ Is Paid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Mark Invoice Paid": {
+      "main": [
+        [
+          {
+            "node": "🔎 Row updated?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📧 Has Customer Email?": {
+      "main": [
+        [
+          {
+            "node": "📧 SMTP: Send Thank You Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📧 SMTP: Send Thank You Email": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Thank You Email Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🧱 Build Thank-you Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⏰ Backup Check Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Get Pending Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🌐 Mollie Payment Webhook": {
+      "main": [
+        [
+          {
+            "node": "🧾 Parse Mollie Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Parse Mollie Webhook": {
+      "main": [
+        [
+          {
+            "node": "🌐 Mollie: Get Webhook Payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🌐 Mollie: Get Webhook Payment": {
+      "main": [
+        [
+          {
+            "node": "🧮 Parse Webhook Payment Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧮 Parse Webhook Payment Status": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Get Invoice For Webhook Payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Get Invoice For Webhook Payment": {
+      "main": [
+        [
+          {
+            "node": "🧱 Build Webhook Paid Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build Webhook Paid Update": {
+      "main": [
+        [
+          {
+            "node": "✅ Is Paid?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🚨 Needs Attention?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔎 Row updated?": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Paid Found Safe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📲 Telegram: Paid Found Safe": {
+      "main": [
+        [
+          {
+            "node": "🧩 Restore Paid Invoice Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧩 Restore Paid Invoice Row": {
+      "main": [
+        [
+          {
+            "node": "📧 Has Customer Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build Thank-you Failure Alert": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Thank-you Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🚨 Needs Attention?": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Mollie Payment Needs Attention",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "Europe/Amsterdam"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "570adb04eb640565249b7beb1ae8d52e39ec189561ea4070f34c10e410a0cb89"
+  },
+  "nodeGroups": [],
+  "tags": []
+}

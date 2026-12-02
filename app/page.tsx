@@ -2,14 +2,46 @@ import Link from 'next/link';
 import { InvoiceActions } from './actions';
 import { Shell } from './components/Shell';
 import { query } from '@/lib/db';
-import { invoiceDateExpression, invoiceNumberSortExpression, invoiceOptionalColumns } from '@/lib/schema';
-import type { Invoice } from '@/lib/types';
+import {
+  CRM_TIME_ZONE,
+  daysOverdueExpression,
+  effectiveDueDateExpression,
+  invoiceDateExpression,
+  invoiceNumberSortExpression,
+  invoiceOptionalColumns,
+  noEmailExpression,
+  overdueExpression,
+} from '@/lib/schema';
+import type { DbTimestamp, Invoice } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-type SearchParams = Promise<{ status?: string; search?: string; customer?: string; page?: string; pageSize?: string }>;
+type SearchParams = Promise<{ status?: string; search?: string; customer?: string; delivery?: string; page?: string; pageSize?: string }>;
 
-type Stats = { total: string; pending: string; paid: string; pending_amount: string; paid_amount: string };
+type DeliveryFilter = 'all' | 'emailed' | 'no_email';
+
+type Stats = {
+  total: string;
+  pending: string;
+  paid: string;
+  pending_amount: string;
+  paid_amount: string;
+  pending_no_email: string;
+  overdue: string;
+  overdue_amount: string;
+  overdue_no_email: string;
+};
+const EMPTY_STATS: Stats = {
+  total: '0',
+  pending: '0',
+  paid: '0',
+  pending_amount: '0',
+  paid_amount: '0',
+  pending_no_email: '0',
+  overdue: '0',
+  overdue_amount: '0',
+  overdue_no_email: '0',
+};
 type StatusStat = { status: string; count: string; amount: string };
 type MonthStat = { month: string; total_amount: string; invoice_count: string };
 type CountRow = { count: string };
@@ -19,15 +51,52 @@ function money(value: string | number | null, currency = 'EUR') {
   return `${currency} ${Number(value || 0).toFixed(2)}`;
 }
 
-function date(value: string | null) {
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/**
+ * Calendar date (DATE column) as dd-mm-yyyy, with no time-zone conversion.
+ * Prefer selecting to_char(col, 'YYYY-MM-DD'); a Date here is node-pg's parse of a
+ * DATE (local midnight), so its local parts are the calendar day.
+ */
+function dateOnly(value: DbTimestamp | null | undefined) {
   if (!value) return '—';
-  return new Intl.DateTimeFormat('nl-NL', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value));
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return '—';
+    return `${pad2(value.getDate())}-${pad2(value.getMonth() + 1)}-${value.getFullYear()}`;
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  return match ? `${match[3]}-${match[2]}-${match[1]}` : '—';
+}
+
+const dateTimeFormat = new Intl.DateTimeFormat('nl-NL', {
+  timeZone: CRM_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+/** Point in time (timestamptz) as dd-mm-yyyy HH:mm in Europe/Amsterdam. */
+function dateTime(value: DbTimestamp | null | undefined) {
+  if (!value) return '—';
+  const parsed = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  const parts = Object.fromEntries(dateTimeFormat.formatToParts(parsed).map((part) => [part.type, part.value]));
+  return `${parts.day}-${parts.month}-${parts.year} ${parts.hour}:${parts.minute}`;
 }
 
 function paymentStatus(invoice: Invoice) {
   const isPaid = String(invoice.status || '').toLowerCase() === 'paid';
   if (invoice.mollie_checkout) {
     return <a href={invoice.mollie_checkout} target="_blank" rel="noopener">Mollie link</a>;
+  }
+  // no_email first: these invoices were saved without a customer e-mail, so no
+  // payment link was ever sent by e-mail. "paid" can mean paid upfront (v41 saves
+  // paid-upfront invoices without e-mail too) or marked paid later in the CRM.
+  if (invoice.no_email) {
+    return <span className="muted">{isPaid ? 'Paid (no email)' : 'No link (no email)'}</span>;
   }
   if (isPaid) return <span className="muted">Paid upfront</span>;
   return <span className="badge failed">Missing link</span>;
@@ -37,18 +106,26 @@ function optionalColumn(enabled: boolean, column: string, fallback: string, alia
   return enabled ? column : `${fallback} AS ${alias}`;
 }
 
+function deliveryValue(value: string | undefined): DeliveryFilter {
+  return value === 'emailed' || value === 'no_email' ? value : 'all';
+}
+
 function pageSizeValue(value: string | undefined) {
   const size = Number(value || 10);
   return [10, 20, 50].includes(size) ? size : 10;
 }
 
-async function getInvoices(status: string, search: string, customer: string, page: number, pageSize: number) {
+async function getInvoices(status: string, search: string, customer: string, delivery: DeliveryFilter, page: number, pageSize: number) {
   const columns = await invoiceOptionalColumns();
   const sortInvoiceNumber = invoiceNumberSortExpression();
+  const noEmail = noEmailExpression(columns);
+  const overdue = overdueExpression(columns);
   const where: string[] = [];
   const params: unknown[] = [];
 
-  if (status !== 'all') {
+  if (status === 'overdue') {
+    where.push(overdue);
+  } else if (status !== 'all') {
     params.push(status);
     where.push(`status = $${params.length}`);
   }
@@ -61,6 +138,9 @@ async function getInvoices(status: string, search: string, customer: string, pag
     params.push(customer);
     where.push(`customer_code = $${params.length}`);
   }
+
+  if (delivery === 'no_email') where.push(noEmail);
+  if (delivery === 'emailed') where.push(`NOT ${noEmail}`);
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const countRows = await query<CountRow>(`SELECT COUNT(*) AS count FROM invoices ${whereSql}`, params);
@@ -76,8 +156,11 @@ async function getInvoices(status: string, search: string, customer: string, pag
     SELECT invoice_number, customer_name, customer_code, customer_email,
       ${optionalColumn(columns.customerPhone, 'customer_phone', 'NULL::text')},
       total, currency, status,
-      ${optionalColumn(columns.invoiceDate, 'invoice_date', 'NULL::date')},
-      ${optionalColumn(columns.dueDate, 'due_date', 'NULL::date')},
+      ${columns.invoiceDate ? `to_char(invoice_date::date, 'YYYY-MM-DD')` : 'NULL::text'} AS invoice_date,
+      ${columns.dueDate ? `to_char(due_date::date, 'YYYY-MM-DD')` : 'NULL::text'} AS due_date,
+      to_char(${effectiveDueDateExpression(columns)}, 'YYYY-MM-DD') AS effective_due_date,
+      ${overdue} AS is_overdue,
+      ${daysOverdueExpression(columns)} AS days_overdue,
       mollie_checkout,
       ${optionalColumn(columns.driveFileUrl, 'drive_file_url', 'NULL::text')},
       ${optionalColumn(columns.driveFileId, 'drive_file_id', 'NULL::text')},
@@ -86,7 +169,8 @@ async function getInvoices(status: string, search: string, customer: string, pag
       ${optionalColumn(columns.sentAt, 'sent_at', 'NULL::timestamptz')},
       reminder_count,
       ${optionalColumn(columns.lastCustomerReminderAt, 'last_customer_reminder_at', 'NULL::timestamptz')},
-      ${optionalColumn(columns.nextAdminReminderAt, 'next_admin_reminder_at', 'NULL::timestamptz')}
+      ${optionalColumn(columns.nextAdminReminderAt, 'next_admin_reminder_at', 'NULL::timestamptz')},
+      ${noEmail} AS no_email
     FROM invoices
     ${whereSql}
     ORDER BY ${sortInvoiceNumber} DESC NULLS LAST, invoice_number DESC
@@ -100,15 +184,22 @@ async function getInvoices(status: string, search: string, customer: string, pag
 }
 
 async function getStats() {
+  const columns = await invoiceOptionalColumns();
+  const noEmail = noEmailExpression(columns);
+  const overdue = overdueExpression(columns);
   const rows = await query<Stats>(`
     SELECT COUNT(*) AS total,
+      COUNT(*) FILTER (WHERE status = 'pending' AND ${noEmail}) AS pending_no_email,
       COUNT(*) FILTER (WHERE status = 'pending') AS pending,
       COUNT(*) FILTER (WHERE status = 'paid') AS paid,
       COALESCE(SUM(total) FILTER (WHERE status = 'pending'), 0) AS pending_amount,
-      COALESCE(SUM(total) FILTER (WHERE status = 'paid'), 0) AS paid_amount
+      COALESCE(SUM(total) FILTER (WHERE status = 'paid'), 0) AS paid_amount,
+      COUNT(*) FILTER (WHERE ${overdue}) AS overdue,
+      COALESCE(SUM(total) FILTER (WHERE ${overdue}), 0) AS overdue_amount,
+      COUNT(*) FILTER (WHERE ${overdue} AND ${noEmail}) AS overdue_no_email
     FROM invoices
   `);
-  return rows[0] || { total: '0', pending: '0', paid: '0', pending_amount: '0', paid_amount: '0' };
+  return rows[0] || EMPTY_STATS;
 }
 
 async function getStatusStats() {
@@ -122,11 +213,17 @@ async function getMonthlyStats() {
   const columns = await invoiceOptionalColumns();
   const sortDate = invoiceDateExpression(columns);
   if (!columns.sentAt && !columns.invoiceDate && !columns.createdAt) return [];
+  // sortDate is timestamptz: convert to Amsterdam wall time before bucketing, so an
+  // invoice sent at 00:30 local on the 1st lands in the right month. The window is
+  // the current month plus the 5 before it (6 whole calendar months).
+  const local = `(${sortDate})::timestamptz AT TIME ZONE '${CRM_TIME_ZONE}'`;
+  const month = `date_trunc('month', ${local})`;
   return query<MonthStat>(`
-    SELECT to_char(date_trunc('month', ${sortDate}), 'Mon YYYY') AS month,
+    SELECT to_char(${month}, 'Mon YYYY') AS month,
       COALESCE(SUM(total), 0) AS total_amount, COUNT(*) AS invoice_count
-    FROM invoices WHERE ${sortDate} >= now() - interval '6 months'
-    GROUP BY date_trunc('month', ${sortDate}) ORDER BY date_trunc('month', ${sortDate}) ASC
+    FROM invoices
+    WHERE ${local} >= date_trunc('month', now() AT TIME ZONE '${CRM_TIME_ZONE}') - interval '5 months'
+    GROUP BY ${month} ORDER BY ${month} ASC
   `);
 }
 
@@ -152,12 +249,13 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
   const status = params.status || 'all';
   const search = params.search?.trim() || '';
   const customer = params.customer?.trim() || '';
+  const delivery = deliveryValue(params.delivery);
   const pageSize = pageSizeValue(params.pageSize);
   const requestedPage = Math.max(1, Number(params.page || 1) || 1);
 
   let invoices: Invoice[] = [];
   let totalInvoices = 0;
-  let stats: Stats = { total: '0', pending: '0', paid: '0', pending_amount: '0', paid_amount: '0' };
+  let stats: Stats = EMPTY_STATS;
   let statusStats: StatusStat[] = [];
   let monthlyStats: MonthStat[] = [];
   let customers: CustomerOption[] = [];
@@ -165,7 +263,7 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
 
   try {
     const [invoiceResult, statsResult, statusStatsResult, monthlyStatsResult, customerResult] = await Promise.all([
-      getInvoices(status, search, customer, requestedPage, pageSize),
+      getInvoices(status, search, customer, delivery, requestedPage, pageSize),
       getStats(),
       getStatusStats(),
       getMonthlyStats(),
@@ -188,6 +286,7 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
     if (status !== 'all') next.set('status', status);
     if (search) next.set('search', search);
     if (customer) next.set('customer', customer);
+    if (delivery !== 'all') next.set('delivery', delivery);
     next.set('pageSize', String(pageSize));
     next.set('page', String(targetPage));
     return `/?${next.toString()}`;
@@ -213,7 +312,8 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
 
       <section className="kpis">
         <div className="kpi is-primary"><div className="kpi-label">Total invoices</div><div className="kpi-value">{stats.total}</div><div className="kpi-hint">All records</div></div>
-        <div className="kpi is-warn"><div className="kpi-label">Pending</div><div className="kpi-value">{stats.pending}</div><div className="kpi-hint">{money(stats.pending_amount)} outstanding</div></div>
+        <div className="kpi is-warn"><div className="kpi-label">Pending</div><div className="kpi-value">{stats.pending}</div><div className="kpi-hint">{money(stats.pending_amount)} outstanding{Number(stats.pending_no_email) ? ` · ${stats.pending_no_email} without email` : ''}
+          {Number(stats.overdue) ? <Link className="sub" href="/?status=overdue">{stats.overdue} overdue · {money(stats.overdue_amount)}{Number(stats.overdue_no_email) ? ` · ${stats.overdue_no_email} without email` : ''}</Link> : null}</div></div>
         <div className="kpi is-success"><div className="kpi-label">Paid</div><div className="kpi-value">{stats.paid}</div><div className="kpi-hint">{money(stats.paid_amount)} received</div></div>
         <div className="kpi"><div className="kpi-label">Collection rate</div><div className="kpi-value">{collection}%</div><div className="kpi-hint">Paid / total</div></div>
       </section>
@@ -266,6 +366,7 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
           <select name="status" defaultValue={status}>
             <option value="all">All statuses</option>
             <option value="pending">Pending</option>
+            <option value="overdue">Overdue (pending, past due)</option>
             <option value="paid">Paid</option>
             <option value="failed">Failed</option>
             <option value="manual_review">Manual review</option>
@@ -277,6 +378,11 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
                 {item.customer_name || 'Unknown'} ({item.customer_code})
               </option>
             ))}
+          </select>
+          <select name="delivery" defaultValue={delivery} aria-label="Email delivery">
+            <option value="all">Emailed + no email</option>
+            <option value="emailed">Emailed</option>
+            <option value="no_email">No email (saved only)</option>
           </select>
           <select name="pageSize" defaultValue={String(pageSize)}>
             <option value="10">10 / page</option>
@@ -299,14 +405,15 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
             <tbody>
               {invoices.map((invoice) => (
                 <tr key={invoice.invoice_number}>
-                  <td><span className="main-cell mono">#{invoice.invoice_number}</span><span className="sub">{date(invoice.invoice_date)}</span></td>
+                  <td><span className="main-cell mono">#{invoice.invoice_number}</span><span className="sub">{dateOnly(invoice.invoice_date)}</span>{invoice.effective_due_date ? <span className="sub">Due {dateOnly(invoice.effective_due_date)}</span> : null}</td>
                   <td><span className="main-cell">{invoice.customer_name || '—'}</span><span className="sub">Code: {invoice.customer_code || '—'}</span></td>
-                  <td>{invoice.customer_email || '—'}<span className="sub">{invoice.customer_phone || 'No phone'}</span></td>
+                  <td>{invoice.no_email ? <span className="badge other" title="Saved without a customer email: no email and no payment link were sent">No email</span> : (invoice.customer_email || '—')}<span className="sub">{invoice.customer_phone || 'No phone'}</span></td>
                   <td className="money">{money(invoice.total, invoice.currency || 'EUR')}</td>
-                  <td><span className={statusClass(invoice.status)}>{invoice.status || 'unknown'}</span></td>
-                  <td>{paymentStatus(invoice)}<span className="sub">Expires: {date(invoice.payment_link_expires_at)}</span></td>
-                  <td>Count: {invoice.reminder_count || 0}<span className="sub">Next admin: {date(invoice.next_admin_reminder_at)}</span></td>
-                  <td><InvoiceActions invoiceNumber={invoice.invoice_number} status={invoice.status} />
+                  <td><span className={statusClass(invoice.status)}>{invoice.status || 'unknown'}</span>
+                    {invoice.is_overdue ? <span className="sub"><span className="badge failed" title={invoice.no_email ? 'Past due. Saved without email: no reminders are sent, follow up yourself.' : 'Past due date'}>Overdue · {Number(invoice.days_overdue || 0)} d</span></span> : null}</td>
+                  <td>{paymentStatus(invoice)}{invoice.mollie_checkout ? <span className="sub">Expires: {dateTime(invoice.payment_link_expires_at)}</span> : null}</td>
+                  <td>{invoice.no_email ? <span className="muted">No reminders</span> : <>Count: {invoice.reminder_count || 0}<span className="sub">Next admin: {dateTime(invoice.next_admin_reminder_at)}</span></>}</td>
+                  <td><InvoiceActions invoiceNumber={invoice.invoice_number} status={invoice.status} noEmail={Boolean(invoice.no_email)} />
                     <span className="sub">{invoice.drive_file_url ? <a href={invoice.drive_file_url} target="_blank" rel="noopener">PDF</a> : 'No PDF'}</span></td>
                 </tr>
               ))}

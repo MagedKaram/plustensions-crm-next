@@ -3,3 +3,7 @@ node_modules
 .env
 .env.local
 npm-debug.log*
+
+# Local-only notes and old debug snapshots (never commit)
+.local-archive/
+*.tsbuildinfo

@@ -1,0 +1,906 @@
+{
+  "name": "CRM Delete Main Invoice v5 - Archive Mollie Link",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "invoice-delete-everywhere",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "41a6cf74-53d5-44bc-848e-5f7e942f66c5",
+      "name": "CRM Delete Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -3328,
+        624
+      ],
+      "webhookId": "c2777cdb-b086-4c54-8f9a-7ecf87e65f5b"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json || {};\nconst body = input.body || input;\nconst headers = input.headers || {};\n\nconst expected = String($env.N8N_WEBHOOK_TOKEN || '');\nconst token = String(\n  headers['x-crm-token'] ??\n  headers['X-CRM-Token'] ??\n  body.token ??\n  ''\n);\n\nif (!expected) {\n  return [{\n    json: {\n      ok: false,\n      statusCode: 500,\n      error: 'N8N_WEBHOOK_TOKEN is not configured in n8n'\n    }\n  }];\n}\n\nif (token !== expected) {\n  return [{\n    json: {\n      ok: false,\n      statusCode: 401,\n      error: 'Unauthorized'\n    }\n  }];\n}\n\nconst invoiceNumber = String(\n  body.invoice_number ??\n  body.invoiceNumber ??\n  ''\n).trim();\n\nconst confirm = String(body.confirm ?? '').trim();\n\nif (!invoiceNumber || confirm !== invoiceNumber) {\n  return [{\n    json: {\n      ok: false,\n      statusCode: 400,\n      error: 'invoice_number confirmation is required'\n    }\n  }];\n}\n\n// Baseline stores invoice_number as text.\n// Restrict input before inserting into SQL.\nif (!/^[A-Za-z0-9._-]+$/.test(invoiceNumber)) {\n  return [{\n    json: {\n      ok: false,\n      statusCode: 400,\n      error: 'Invalid invoice_number'\n    }\n  }];\n}\n\nconst safeInvoice = invoiceNumber.replace(/'/g, \"''\");\n\nconst sqlLookup = `\nSELECT\n  id,\n  invoice_number::text AS invoice_number,\n  customer_name,\n  customer_email,\n  total,\n  currency,\n  status,\n  drive_file_id,\n  drive_file_url,\n  central_drive_file_id,\n  central_drive_file_url,\n  customer_folder_id,\n  drive_file_name,\n  mollie_payment_id\nFROM invoices\nWHERE lower(btrim(invoice_number::text)) = lower(btrim('${safeInvoice}'))\nLIMIT 1;\n`.trim();\n\nreturn [{\n  json: {\n    ok: true,\n    invoice_number: invoiceNumber,\n    sql_lookup: sqlLookup\n  }\n}];"
+      },
+      "id": "2c4b3fbf-84a9-4130-987b-ddb8fb18e0be",
+      "name": "Prepare Delete Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3088,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "eff492bf-bec9-4db1-b16a-9932954782bb",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "430fdb30-dad9-4fe9-86fc-9ad4aa11ff66",
+      "name": "Request Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -2848,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 400 }}"
+        }
+      },
+      "id": "c173c070-4f02-4b9c-9804-8e4ff96f9e1e",
+      "name": "Respond Request Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        -2608,
+        864
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql_lookup }}",
+        "options": {}
+      },
+      "id": "ced87c5a-dacb-470b-8ff5-224a76164b13",
+      "name": "Load Main Invoice",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -2608,
+        544
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $('Prepare Delete Request').first().json;\nconst row = $input.first().json || {};\n\nfunction extractDriveId(url) {\n  const s = String(url || '').trim();\n  if (!s) return null;\n\n  const m =\n    s.match(/\\/d\\/([A-Za-z0-9_-]+)/) ||\n    s.match(/[?&]id=([A-Za-z0-9_-]+)/);\n\n  return m?.[1] || null;\n}\n\nif (!row.invoice_number) {\n  return [{\n    json: {\n      ok: false,\n      statusCode: 404,\n      error: `Invoice #${req.invoice_number} was not found in main table invoices`,\n      invoice_number: req.invoice_number\n    }\n  }];\n}\n\nconst customerDriveId =\n  row.drive_file_id ||\n  extractDriveId(row.drive_file_url) ||\n  null;\n\nconst centralDriveId =\n  row.central_drive_file_id ||\n  extractDriveId(row.central_drive_file_url) ||\n  null;\n\nreturn [{\n  json: {\n    ok: true,\n    ...row,\n    requested_invoice_number: req.invoice_number,\n    customer_drive_file_id: customerDriveId,\n    central_drive_file_id: centralDriveId,\n    has_customer_drive_file: !!customerDriveId,\n    has_central_drive_file: !!centralDriveId\n  }\n}];"
+      },
+      "id": "d5f52065-84e4-4f41-8afe-c3af5a0c361d",
+      "name": "Resolve Main Invoice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2368,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "741d3d2b-306b-4d47-8c43-e98833916ab4",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b1ade8d0-5a86-4e33-a12c-7d0944b5ff70",
+      "name": "Invoice Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -2128,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 404 }}"
+        }
+      },
+      "id": "5f0dd087-70fa-4a75-9a52-aa7ecafa4a1d",
+      "name": "Respond Not Found",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        -1888,
+        864
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "330360ab-9690-4e0f-96c1-1a448e502b3c",
+              "leftValue": "={{ $json.has_customer_drive_file }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3b6165c8-19a9-41a2-b238-72ca6aad474d",
+      "name": "Has Customer Drive File?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -928,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "deleteFile",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Resolve Main Invoice').first().json.customer_drive_file_id }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "94e9fd3e-e615-4fc2-a909-e244b65e37fd",
+      "name": "Delete Customer Drive File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        -688,
+        336
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const source = $('Resolve Main Invoice').first().json;\nconst current = $input.first().json || {};\n\nconst errorText =\n  current.error?.message ||\n  current.error ||\n  current.message ||\n  current.description ||\n  '';\n\nif (errorText) {\n  return [{\n    json: {\n      ...source,\n      ok: false,\n      statusCode: 502,\n      error: 'Customer Drive delete failed',\n      details: String(errorText).slice(0, 700)\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    ...source,\n    ok: true,\n    customer_drive_deleted: true\n  }\n}];"
+      },
+      "id": "cda78a6e-5298-4e4b-86e0-1395d9325a04",
+      "name": "Check Customer Drive Delete",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9c0e1608-49eb-41ec-83b7-de22114408f0",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1488ce12-b9ff-4989-9299-442de403d489",
+      "name": "Customer Drive Delete OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -208,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 502 }}"
+        }
+      },
+      "id": "607dce4a-f98b-4bcb-ab16-3da4171726ae",
+      "name": "Respond Drive Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        32,
+        784
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b2bcea49-5550-4e01-8c60-ef7b6c80a524",
+              "leftValue": "={{ $('Resolve Main Invoice').first().json.has_central_drive_file }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a85d263c-8faf-4430-a62f-7c77fc538e1f",
+      "name": "Has Central Archive File?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        32,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "deleteFile",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Resolve Main Invoice').first().json.central_drive_file_id }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "729cb9db-a065-4a49-83c2-c2d10e32ab57",
+      "name": "Delete Central Archive File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        272,
+        336
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const source = $('Resolve Main Invoice').first().json;\nconst current = $input.first().json || {};\n\nconst errorText =\n  current.error?.message ||\n  current.error ||\n  current.message ||\n  current.description ||\n  '';\n\nif (errorText) {\n  return [{\n    json: {\n      ...source,\n      ok: false,\n      statusCode: 502,\n      error: 'Central archive Drive delete failed',\n      details: String(errorText).slice(0, 700)\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    ...source,\n    ok: true,\n    central_drive_deleted: true\n  }\n}];"
+      },
+      "id": "c46c93db-b59a-4346-8084-a78af55ae618",
+      "name": "Check Central Archive Delete",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d3c30ddd-fe95-4709-9596-65db50ef37f4",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9ebbd38b-fe21-44d6-a779-0d16cc0f2cfb",
+      "name": "Central Delete OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        752,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('Resolve Main Invoice').first().json;\nconst invoiceNumber = String(inv.invoice_number || '').trim();\n\nif (!invoiceNumber) {\n  throw new Error('Missing invoice_number before DB delete');\n}\n\nconst safeInvoice = invoiceNumber.replace(/'/g, \"''\");\n\nconst sql = `\nWITH\ndeleted_invoice AS (\n  DELETE FROM invoices\n  WHERE lower(btrim(invoice_number::text)) = lower(btrim('${safeInvoice}'))\n  RETURNING id, invoice_number\n),\ndeleted_lock AS (\n  DELETE FROM invoice_processing_locks\n  WHERE lower(btrim(invoice_number::text)) = lower(btrim('${safeInvoice}'))\n  RETURNING invoice_number\n),\ndeleted_pending AS (\n  DELETE FROM invoice_pending_reviews\n  WHERE lower(btrim(COALESCE(payload->>'invoice_number', ''))) = lower(btrim('${safeInvoice}'))\n  RETURNING review_id\n)\nSELECT\n  EXISTS(SELECT 1 FROM deleted_invoice) AS database_deleted,\n  (SELECT id FROM deleted_invoice LIMIT 1) AS id,\n  (SELECT invoice_number FROM deleted_invoice LIMIT 1) AS invoice_number,\n  (SELECT COUNT(*) FROM deleted_lock) AS processing_locks_deleted,\n  (SELECT COUNT(*) FROM deleted_pending) AS pending_reviews_deleted;\n`.trim();\n\nreturn [{\n  json: {\n    ...inv,\n    sql_delete_main_invoice: sql\n  }\n}];"
+      },
+      "id": "4da47902-09ce-45d3-9581-9dba84614f4c",
+      "name": "Build Main DB Delete",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql_delete_main_invoice }}",
+        "options": {}
+      },
+      "id": "f2ab5179-90e9-4252-b899-5a6bf7ff59fb",
+      "name": "Delete Main DB Record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1232,
+        464
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $input.first().json || {};\nconst inv = $('Resolve Main Invoice').first().json;\n\n// v5: report whether the Mollie payment link was archived before delete.\nlet mollieLinkArchived = 'skipped';\ntry {\n  const mollieRef = $('Check Mollie Archive Result');\n  if (mollieRef.isExecuted !== false) {\n    const mj = mollieRef.first()?.json;\n    if (mj) mollieLinkArchived = mj.mollie_link_archived === true;\n  }\n} catch (e) {\n  mollieLinkArchived = 'skipped';\n}\n\nconst deleted =\n  row.database_deleted === true ||\n  row.database_deleted === 'true';\n\nif (!deleted) {\n  return [{\n    json: {\n      ok: false,\n      statusCode: 409,\n      error: 'Invoice was found initially but DB delete returned no deleted row',\n      invoice_number: inv.invoice_number,\n      mollie_link_archived: mollieLinkArchived\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    ok: true,\n    invoice_number: row.invoice_number || inv.invoice_number,\n    id: row.id || inv.id || null,\n    customer_drive_deleted: inv.has_customer_drive_file,\n    central_archive_deleted: inv.has_central_drive_file,\n    database_deleted: true,\n    processing_locks_deleted: Number(row.processing_locks_deleted || 0),\n    pending_reviews_deleted: Number(row.pending_reviews_deleted || 0),\n    mollie_link_archived: mollieLinkArchived\n  }\n}];"
+      },
+      "id": "33665449-2c51-4a0d-8138-7dc4cadd1cde",
+      "name": "Build Delete Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.ok ? 200 : ($json.statusCode || 500) }}"
+        }
+      },
+      "id": "df7eff36-579e-4080-9010-b97d37832562",
+      "name": "Respond Delete Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1712,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a6e94358-30d4-41fd-a6db-1804d0d65824",
+              "leftValue": "={{ String($json.status || '').trim().toLowerCase() === 'pending' && String($json.mollie_payment_id || '').startsWith('pl_') }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a3ed7b50-34e1-4514-a2a5-c893a6aafd52",
+      "name": "Needs Mollie Archive?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1888,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://api.mollie.com/v2/payment-links/' + $json.mollie_payment_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.MOLLIE_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { archived: true } }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "d59cc50b-0cbc-4cf3-a58c-7a61e3eb336b",
+      "name": "Mollie: Archive Payment Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1648,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const source = $('Resolve Main Invoice').first().json;\nconst cur = $input.first()?.json || {};\nconst molliePaymentId = String(source.mollie_payment_id || '');\n\nfunction sanitize(v) {\n  return String(v || '')\n    .replace(/Bearer\\s+[A-Za-z0-9_.-]+/gi, 'Bearer <redacted>')\n    .replace(/\\b(live|test|access)_[A-Za-z0-9]{8,}\\b/g, '<redacted>')\n    .slice(0, 300);\n}\n\n// Mollie answers with Content-Type application/hal+json, which n8n's auto-detect treats as\n// text. Same unwrap idea as the existing normalizeResponse helpers (v10 Parse Mollie Status).\nfunction parseMaybeJson(v) {\n  if (typeof v === 'string') {\n    const t = v.trim();\n    if (!t) return {};\n    try {\n      const p = JSON.parse(t);\n      return p && typeof p === 'object' ? p : { raw: v };\n    } catch (e) {\n      return { raw: v };\n    }\n  }\n  return v && typeof v === 'object' ? v : {};\n}\n\n// fullResponse shapes:\n//   { statusCode, statusMessage, headers, body: {...} }        (parsed as JSON)\n//   { statusCode, statusMessage, headers, data: '{...json...}' } (hal+json treated as text)\nconst isFull = cur && typeof cur === 'object' && 'statusCode' in cur;\nconst transportError = isFull ? '' : (cur.error?.message || cur.error || '');\nconst statusCode = isFull ? Number(cur.statusCode) : (transportError ? null : 200);\nlet body;\nif (isFull) {\n  body = parseMaybeJson(cur.body !== undefined && cur.body !== null ? cur.body : cur.data);\n} else if (transportError) {\n  body = {};\n} else if (cur.body !== undefined && cur.body !== null) {\n  body = parseMaybeJson(cur.body);\n} else if (cur.data !== undefined && cur.data !== null) {\n  body = parseMaybeJson(cur.data);\n} else {\n  body = parseMaybeJson(cur);\n}\nconst http2xx = Number.isFinite(statusCode) && statusCode >= 200 && statusCode < 300;\nconst archived = body.archived === true;\nconst idMatches = !body.id || String(body.id) === molliePaymentId;\n\nif (transportError || !http2xx || !archived || !idMatches) {\n  const reason =\n    transportError ||\n    (!http2xx ? ('HTTP ' + (statusCode ?? 'unknown') + (body.title ? ' ' + body.title : '') + (body.detail ? ': ' + body.detail : '')) : '') ||\n    (!archived ? 'Mollie response did not show archived=true' : '') ||\n    'Mollie response id did not match the invoice payment link';\n\n  return [{\n    json: {\n      ok: false,\n      statusCode: 502,\n      error: 'Mollie payment link could not be archived; invoice NOT deleted',\n      invoice_number: source.invoice_number,\n      mollie_payment_id: molliePaymentId || null,\n      mollie_link_archived: false,\n      mollie_error: sanitize(reason)\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    ...source,\n    ok: true,\n    mollie_link_archived: true\n  }\n}];"
+      },
+      "id": "61095cb9-ee41-417a-afa5-914a1e7f9648",
+      "name": "Check Mollie Archive Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1408,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "056f6420-464d-492a-a6d3-3c181501a79a",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bd5f4d65-e3a7-410c-abeb-a0d55f72f334",
+      "name": "Mollie Archive OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1168,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 502 }}"
+        }
+      },
+      "id": "368b2d46-b8d3-4c49-a1c9-2c8e5b282ca6",
+      "name": "Respond Mollie Archive Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        -928,
+        864
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Prepare Delete Request": {
+      "main": [
+        [
+          {
+            "node": "Request Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Valid?": {
+      "main": [
+        [
+          {
+            "node": "Load Main Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Request Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Main Invoice": {
+      "main": [
+        [
+          {
+            "node": "Resolve Main Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Main Invoice": {
+      "main": [
+        [
+          {
+            "node": "Invoice Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoice Found?": {
+      "main": [
+        [
+          {
+            "node": "Needs Mollie Archive?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Customer Drive File?": {
+      "main": [
+        [
+          {
+            "node": "Delete Customer Drive File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has Central Archive File?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Customer Drive File": {
+      "main": [
+        [
+          {
+            "node": "Check Customer Drive Delete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Customer Drive Delete": {
+      "main": [
+        [
+          {
+            "node": "Customer Drive Delete OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Customer Drive Delete OK?": {
+      "main": [
+        [
+          {
+            "node": "Has Central Archive File?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Drive Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Central Archive File?": {
+      "main": [
+        [
+          {
+            "node": "Delete Central Archive File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Main DB Delete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Central Archive File": {
+      "main": [
+        [
+          {
+            "node": "Check Central Archive Delete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Central Archive Delete": {
+      "main": [
+        [
+          {
+            "node": "Central Delete OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Central Delete OK?": {
+      "main": [
+        [
+          {
+            "node": "Build Main DB Delete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Drive Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Main DB Delete": {
+      "main": [
+        [
+          {
+            "node": "Delete Main DB Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Main DB Record": {
+      "main": [
+        [
+          {
+            "node": "Build Delete Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Delete Response": {
+      "main": [
+        [
+          {
+            "node": "Respond Delete Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Delete Webhook": {
+      "main": [
+        [
+          {
+            "node": "Prepare Delete Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Mollie Archive?": {
+      "main": [
+        [
+          {
+            "node": "Mollie: Archive Payment Link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has Customer Drive File?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mollie: Archive Payment Link": {
+      "main": [
+        [
+          {
+            "node": "Check Mollie Archive Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Mollie Archive Result": {
+      "main": [
+        [
+          {
+            "node": "Mollie Archive OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mollie Archive OK?": {
+      "main": [
+        [
+          {
+            "node": "Has Customer Drive File?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Mollie Archive Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false,
+    "timezone": "Europe/Amsterdam"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "570adb04eb640565249b7beb1ae8d52e39ec189561ea4070f34c10e410a0cb89"
+  },
+  "nodeGroups": [],
+  "tags": []
+}

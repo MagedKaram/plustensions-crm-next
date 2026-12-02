@@ -34,17 +34,14 @@ function getTaxPool() {
     new Pool({
       connectionString,
       max: 5,
-      idleTimeoutMillis:
-        30000,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
+      application_name: 'plustensions-crm',
     });
 
-  if (
-    process.env.NODE_ENV !==
-    'production'
-  ) {
-    global.__crmTaxPool =
-      pool;
-  }
+  // Cache the pool in every environment. Without this, production created a
+  // brand-new Pool (and connection) on every query.
+  global.__crmTaxPool = pool;
 
   return pool;
 }
@@ -638,9 +635,19 @@ export async function updateTaxInvoice(
 export async function deleteTaxInvoice(
   id: number,
 ) {
+  // Send the row's dedupe_key with the id so the n8n receiver can refuse to delete
+  // a different row (ids are per-table sequences).
+  const rows = await taxQuery<{ dedupe_key: string | null }>(
+    `SELECT dedupe_key FROM ${TAX_TABLE} WHERE id = $1 LIMIT 1`,
+    [id],
+  );
+  if (!rows[0]) {
+    throw new Error('Goods invoice not found');
+  }
   return deleteInvoiceEverywhere(
     id,
     'current',
+    String(rows[0].dedupe_key || ''),
   );
 }
 
