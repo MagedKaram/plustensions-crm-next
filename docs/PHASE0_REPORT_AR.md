@@ -29,7 +29,7 @@
 | فاتورة مفيش فيها إيميل | الفلو بيقف وبيبعت رسالة Telegram "ابعتها يدوي"، والفاتورة مابتتسجلش في CRM | بتتسجل في CRM كـ `pending` مع `delivery_status = 'no_email'` |
 | لينك Mollie | — | **مابيتعملش** |
 | إيميل للعميل | — | **مابيتبعتش** |
-| التذكيرات | — | **مفيش**، لأن `sent_at` بيفضل فاضي (NULL) |
+| التذكيرات | — | v4: **مفيش**. من Reminder v5 (القسم 10): مفيش تذكير للعميل، بس بيوصلك إنت سؤال في Telegram "اتدفعت ولا لأ؟" بعد ميعاد الدفع |
 | مكان الـ PDF | — | فولدر الصالون على Drive والأرشيف المركزي |
 
 ### اسم الفولدر على Drive
@@ -55,7 +55,7 @@
 
 ## 3) التعديلات في n8n
 
-### ملف جديد: `n8n json/Invoice - Email First + Paid Upfront + v41 No-Email Save.json`
+### ملف جديد: `n8n json/new-phase0/Invoice - Email First + Paid Upfront + v41 No-Email Save.json`
 مبني من v40. المستورد بيبقى **inactive**.
 
 1. **🧮 Parse & Validate**: فلتر إيميل المورد بقى بيبص على **الدومين بس** (plustensions / plus-tensions …). فيه متغير اختياري `SUPPLIER_EMAIL_DOMAINS` لو عندك دومينات تانية بتاعتك.
@@ -71,7 +71,7 @@
 11. **إيميل العميل** بقى فيه سطر: "Wij verzoeken u vriendelijk het totaalbedrag uiterlijk **DD-MM-YYYY** te voldoen."
 12. التوقيت بتاع الفلو بقى `Europe/Amsterdam`.
 
-### ملف جديد: `n8n json/CRM Delete Accounting Record v1.json`
+### ملف جديد: `n8n json/new-phase0/CRM Delete Accounting Record v1.json`
 - Webhook: `POST /webhook/crm-delete-accounting-record`.
 - الطلب لازم يكون فيه header اسمه `X-CRM-Token`، وقيمته نفس `N8N_WEBHOOK_TOKEN` (المقارنة constant-time).
 - بيمسح **صف واحد بس**، وبشرط إن `id` و `dedupe_key` الاتنين يطابقوا. يعني id غلط مستحيل يمسح سجل تاني.
@@ -86,9 +86,9 @@
 |---|---|
 | `lib/db.ts`, `lib/tax.ts`, `lib/bank.ts` | الـ Pool بيتعمل مرة واحدة في production كمان. اتضاف timeout للاتصال (10 ثواني) واسم للتطبيق. |
 | `lib/schema.ts` | كاش 5 دقايق لقائمة الأعمدة بدل query مع كل طلب. دالة `noEmailExpression()` بتحدد الفواتير اللي من غير إيميل (مع `COALESCE` عشان الصفوف القديمة). |
-| `app/page.tsx` | فلتر جديد: الكل / اتبعت بإيميل / من غير إيميل. شارة "No email". خانة الدفع بتكتب "No link (no email)" أو "Paid (no email)". خانة التذكير بتكتب "No reminders". رقم الفواتير اللي من غير إيميل بيظهر في كارت المستحق. |
-| `app/actions.tsx` | أزرار Resend و Snooze مستخبية للفواتير اللي من غير إيميل. Mark paid و Delete لسه موجودين. |
-| `app/api/actions/route.ts` | Resend أو Snooze على فاتورة من غير إيميل بيرجّع 409 برسالة واضحة. اتصلحت مقارنة التواريخ: كانت بتقارن كائنات Date بالمرجع، فكانت دايماً "مختلفة". |
+| `app/page.tsx` | فلتر جديد: الكل / اتبعت بإيميل / من غير إيميل. شارة "No email". خانة الدفع بتكتب "No link (no email)" أو "Paid (no email)". خانة التذكير بتكتب "Telegram check only" (من Reminder v5، شوف القسم 10). رقم الفواتير اللي من غير إيميل بيظهر في كارت المستحق. |
+| `app/actions.tsx` | زرار Resend مستخبي للفواتير اللي من غير إيميل. Snooze و Mark paid و Delete موجودين (Snooze اتضاف مع Reminder v5، شوف القسم 10). |
+| `app/api/actions/route.ts` | Resend على فاتورة من غير إيميل بيرجّع 409 برسالة واضحة (Snooze بقى مسموح من Reminder v5). اتصلحت مقارنة التواريخ: كانت بتقارن كائنات Date بالمرجع، فكانت دايماً "مختلفة". |
 | `lib/n8n.ts` | حذف فواتير العملاء بيستخدم `N8N_CUSTOMER_DELETE_WEBHOOK_URL`، أو `N8N_BASE_URL + /webhook/invoice-delete-everywhere`. اتشال المسار القديم `/crm-delete-invoice`. |
 | `lib/delete-everywhere.ts`, `lib/tax.ts`, `lib/bank.ts` | حذف البضاعة والمصاريف بيروح للـ workflow الجديد بـ `{kind, route, id, dedupe_key, confirm}`. |
 | `app/page.tsx`, `lib/schema.ts` (متأخرات) | تحت تاريخ الفاتورة بيظهر **Due** (تاريخ الاستحقاق). الفاتورة المستحقة اللي عدّى ميعادها بتاخد شارة **Overdue · N d**، ودي العلامة الوحيدة للفواتير اللي من غير إيميل لأن مالهاش تذكيرات. فيه فلتر جديد `status=overdue`، وكارت المستحق بيبيّن عدد ومبلغ المتأخر، ومنهم كام من غير إيميل. الاستحقاق = `due_date`، أو تاريخ الفاتورة + 14، أو يوم الإرسال + 14. كل التواريخ بتتعرض بتوقيت أمستردام، والتجميع الشهري بقى بتوقيت أمستردام. |
@@ -114,6 +114,8 @@
 4. **غيّر الأسرار** (`AUTH_SECRET`, `N8N_WEBHOOK_TOKEN`, `REMINDER_WEBHOOK_SECRET`، وباسورد قاعدة البيانات). ده إجراء احتياطي بسبب ثغرة React2Shell في النسخة القديمة. لو غيّرت `N8N_WEBHOOK_TOKEN` أو `REMINDER_WEBHOOK_SECRET`، لازم تغيّرهم في n8n كمان.
 
 ### ب) n8n: الفلو الرئيسي v41
+> كل الفلوهات الجديدة موجودة في فولدر `n8n json/new-phase0/`. الفلوهات القديمة فاضلة زي ما هي في `n8n json/`.
+
 5. اعمل Import لـ `Invoice - Email First + Paid Upfront + v41 No-Email Save.json`. هيدخل **inactive**.
 6. اربط الـ credentials لو n8n طلب: Postgres و Google Drive و Gmail و Mollie و Telegram و OpenAI.
 7. (اختياري) ضيف `SUPPLIER_EMAIL_DOMAINS` في env بتاع n8n لو عندك دومينات تانية للمورد.
@@ -122,7 +124,7 @@
    - **فاتورة من غير إيميل وبكود عميل:** الزرار لازم يقول "حفظ بدون إرسال". بعد الموافقة:
      - تظهر في CRM بشارة "No email".
      - مفيش لينك.
-     - مفيش أزرار Resend أو Snooze.
+     - مفيش زرار Resend. فيه Snooze و Mark paid و Delete.
      - الـ PDF في فولدر `CODE - الاسم`.
    - **فاتورة من غير إيميل ومن غير كود:** الفولدر يتسمى باسم الصالون بس. ارفع فاتورة تانية لنفس الصالون، ولازم تروح لنفس الفولدر.
    - **فاتورة بإيميل جواه "extensions"** (إيميل تجريبي بتاعك): لازم تتقبل وتتبعت عادي، مع لينك Mollie.
@@ -190,11 +192,11 @@
 ## 8) الملفات
 
 **جديدة:**
-- `n8n json/Invoice - Email First + Paid Upfront + v41 No-Email Save.json`
-- `n8n json/CRM Delete Accounting Record v1.json`
-- `n8n json/Invoice Reminder - v4 Amsterdam + 14-day Terms.json`
-- `n8n json/Invoice Payment Status Checker Mollie v11 - Safe Alerts.json`
-- `n8n json/CRM Delete Main Invoice v5 - Archive Mollie Link.json`
+- `n8n json/new-phase0/Invoice - Email First + Paid Upfront + v41 No-Email Save.json`
+- `n8n json/new-phase0/CRM Delete Accounting Record v1.json`
+- `n8n json/new-phase0/Invoice Reminder - v4 Amsterdam + 14-day Terms.json`
+- `n8n json/new-phase0/Invoice Payment Status Checker Mollie v11 - Safe Alerts.json`
+- `n8n json/new-phase0/CRM Delete Main Invoice v5 - Archive Mollie Link.json`
 - `lib/customers.ts`
 - `docs/IMPROVEMENT_PLAN.md`
 - `docs/review-findings.md`
@@ -263,3 +265,31 @@
 ### `ADMIN_CHAT_ID` شات شخصي
 - كله شغال عادي. التنبيهات الجديدة كلها بتروحلك على الشات ده.
 - **ملحوظة:** رسايل نتيجة التذكير (اتبعت، اتأجل، اتدفع) لسه بتروح لاللي رفع الفاتورة بس. لو موظف تاني بيرفع الفواتير، مش هتشوفها. ممكن نخليها توصلك إنت كمان في المرحلة الجاية لو حبيت.
+
+---
+
+## 10) تحديث: سؤال "اتدفعت؟" للفواتير اللي من غير إيميل (Reminder v5)
+
+إنت طلبت إن الفواتير اللي من غير إيميل يوصلك عنها سؤال كمان بعد ميعاد الدفع.
+
+**إزاي بيشتغل:**
+- الفلو بيشتغل كل يوم الساعة 15:31 بتوقيت أمستردام. أول ما ميعاد دفع الفاتورة يعدّي (تاريخ الفاتورة + 14 يوم، لو مفيش ميعاد مكتوب عليها)، بتوصلك رسالة في Telegram: "Unpaid invoice (saved without email)".
+- الرسالة فيها زرارين بس:
+  - **✅ دفع خلاص:** الفاتورة بتبقى `paid`.
+  - **⏰ لسه، اسألني بعد أسبوع:** هيسألك تاني بعد 7 أيام.
+- لو مدستش على حاجة، هيسألك تاني تاني يوم.
+- **مفيش أي حاجة بتتبعت للعميل**، ومفيش زرار "ابعتله تاني"، لأنه مالوش إيميل.
+- الفواتير اللي اتبعتت بإيميل شغالة زي v4 بالظبط، من غير أي تغيير.
+
+**في الـ CRM:**
+- الفاتورة اللي من غير إيميل بقى ليها زرار **Snooze** و **Mark paid** و **Delete**. زرار Resend مش موجود، والـ API بيرفضه (409).
+- خانة التذكير بتكتب "Telegram check only"، وتحتها ميعاد السؤال الجاي.
+- لو ضغطت Snooze مرتين في نفس اليوم، الـ CRM بيأكد على طول بدل ما يفضل "still processing".
+
+**فاتورة من غير إيميل ومن غير تاريخ:** لو الـ AI ماعرفش يقرا تاريخ الفاتورة ومفيش ميعاد دفع مكتوب، v5 بيحط لها ميعاد دفع مرة واحدة = يوم أول تشغيل بعد الحفظ + 14 يوم. من غير كده كانت هتفضل من غير سؤال للأبد.
+
+**لو رجعت لـ v4:** زرار Snooze في الـ CRM هيفضل ظاهر للفواتير اللي من غير إيميل، بس مش هيعمل حاجة مفيدة، لأن v4 مش بيسأل عنها أصلاً. يعني الرجوع لـ v4 = مفيش أسئلة للفواتير اللي من غير إيميل.
+
+**الملفات:**
+- `n8n json/new-phase0/Invoice Reminder - v5 No-Email Reminders.json`. اتعمل من v4 بالـ generator، ونفس مسار الـ webhook (`invoice-reminder-action`). عشان كده لازم v4 يتوقف قبل ما v5 يشتغل.
+- `app/api/actions/route.ts`، `app/actions.tsx`، `app/page.tsx`.

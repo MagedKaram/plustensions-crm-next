@@ -13,7 +13,7 @@ export function InvoiceActions({
 }: {
   invoiceNumber: string;
   status?: string | null;
-  /** Saved without a customer e-mail: Resend/Snooze can never work, so they are hidden. */
+  /** Saved without a customer e-mail: Resend can never work, so it is hidden (Snooze still works). */
   noEmail?: boolean;
 }) {
   const [loading, setLoading] = useState<string | null>(null);
@@ -133,13 +133,11 @@ export function InvoiceActions({
     <div>
       <div className="actions invoice-actions">
         {noEmail ? null : (
-          <>
-            <button className="btn small action-resend" disabled={!!loading} onClick={() => run('resend')}>
-              {loading === 'resend' ? 'Sending…' : 'Resend'}
-            </button>
-            <button className="btn small ghost action-snooze" disabled={!!loading} onClick={() => run('snooze')}>Snooze</button>
-          </>
+          <button className="btn small action-resend" disabled={!!loading} onClick={() => run('resend')}>
+            {loading === 'resend' ? 'Sending…' : 'Resend'}
+          </button>
         )}
+        <button className="btn small ghost action-snooze" disabled={!!loading} onClick={() => run('snooze')}>Snooze</button>
         <button className="btn small success action-paid" disabled={!!loading} onClick={() => run('paid')}>Mark paid</button>
         <button className="btn small danger action-delete" disabled={!!loading} onClick={() => setConfirmDelete(true)}>Delete</button>
       </div>

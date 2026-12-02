@@ -410,9 +410,9 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
                   <td>{invoice.no_email ? <span className="badge other" title="Saved without a customer email: no email and no payment link were sent">No email</span> : (invoice.customer_email || '—')}<span className="sub">{invoice.customer_phone || 'No phone'}</span></td>
                   <td className="money">{money(invoice.total, invoice.currency || 'EUR')}</td>
                   <td><span className={statusClass(invoice.status)}>{invoice.status || 'unknown'}</span>
-                    {invoice.is_overdue ? <span className="sub"><span className="badge failed" title={invoice.no_email ? 'Past due. Saved without email: no reminders are sent, follow up yourself.' : 'Past due date'}>Overdue · {Number(invoice.days_overdue || 0)} d</span></span> : null}</td>
+                    {invoice.is_overdue ? <span className="sub"><span className="badge failed" title={invoice.no_email ? 'Past due. Saved without email: nothing is sent to the customer; you get a "paid or not?" Telegram check.' : 'Past due date'}>Overdue · {Number(invoice.days_overdue || 0)} d</span></span> : null}</td>
                   <td>{paymentStatus(invoice)}{invoice.mollie_checkout ? <span className="sub">Expires: {dateTime(invoice.payment_link_expires_at)}</span> : null}</td>
-                  <td>{invoice.no_email ? <span className="muted">No reminders</span> : <>Count: {invoice.reminder_count || 0}<span className="sub">Next admin: {dateTime(invoice.next_admin_reminder_at)}</span></>}</td>
+                  <td>{invoice.no_email ? <><span className="muted" title="No customer reminders (no email). You get a Telegram &quot;paid or not?&quot; check after the due date.">Telegram check only</span><span className="sub">Next admin: {dateTime(invoice.next_admin_reminder_at)}</span></> : <>Count: {invoice.reminder_count || 0}<span className="sub">Next admin: {dateTime(invoice.next_admin_reminder_at)}</span></>}</td>
                   <td><InvoiceActions invoiceNumber={invoice.invoice_number} status={invoice.status} noEmail={Boolean(invoice.no_email)} />
                     <span className="sub">{invoice.drive_file_url ? <a href={invoice.drive_file_url} target="_blank" rel="noopener">PDF</a> : 'No PDF'}</span></td>
                 </tr>
