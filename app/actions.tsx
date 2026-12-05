@@ -59,11 +59,15 @@ export function InvoiceActions({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, invoice_number: invoiceNumber }),
       });
-      const data = await response.json();
+      // A proxy timeout returns an HTML page, not JSON.
+      const data = await response.json().catch(() => ({}));
       if (!response.ok && response.status !== 202) {
         if (response.status === 401) {
           window.location.assign('/login');
           return;
+        }
+        if (!data.error && [502, 503, 504, 524].includes(response.status)) {
+          throw new Error('No answer in time. Refresh the page to see whether it went through before trying again.');
         }
         throw new Error(data.error || 'Action failed');
       }

@@ -2,6 +2,51 @@ const webhookPath = '/webhook/invoice-reminder-action';
 
 export type ReminderAction = 'resend' | 'snooze' | 'paid';
 
+/**
+ * What Reminder v7 answers. Older versions answer "started" right away, so `result` is null
+ * and the caller falls back to polling the invoice row.
+ */
+export type ReminderActionResult = {
+  ok: boolean;
+  outcome:
+    | 'sent'
+    | 'snoozed'
+    | 'paid'
+    | 'already_paid'
+    | 'blocked'
+    | 'failed'
+    | 'sent_db_failed'
+    | 'invalid'
+    | string;
+  message: string | null;
+  reason: string | null;
+};
+
+// Resend can wait on Mollie, Google Drive and SMTP; n8n answers when they are done.
+// Kept under common proxy limits (~100 s), since the route polls up to 45 s after this.
+const REMINDER_ACTION_TIMEOUT_MS = 80000;
+
+// A proxy/gateway gave up while n8n may still be running the action. Not a final answer.
+const GATEWAY_STATUSES = new Set([502, 503, 504, 524]);
+
+function parseReminderResult(text: string): ReminderActionResult | null {
+  if (!text) return null;
+  try {
+    const data = JSON.parse(text) as Partial<ReminderActionResult>;
+    if (!data || typeof data !== 'object' || typeof data.outcome !== 'string' || typeof data.ok !== 'boolean') {
+      return null;
+    }
+    return {
+      ok: data.ok,
+      outcome: data.outcome,
+      message: typeof data.message === 'string' ? data.message : null,
+      reason: data.reason === null || data.reason === undefined ? null : String(data.reason),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function callReminderAction(
   action: ReminderAction,
   invoiceNumber: string,
@@ -22,29 +67,52 @@ export async function callReminderAction(
     throw new Error('Reminder action token is required');
   }
 
-  const response = await fetch(baseUrl + webhookPath, {
-    method: 'POST',
-    cache: 'no-store',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Reminder-Secret': secret,
-    },
-    body: JSON.stringify({
-      action,
-      invoice_number: invoiceNumber,
-      action_token: actionToken,
-      callback_chat_id: null,
-      callback_from_user_id: null,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch(baseUrl + webhookPath, {
+      method: 'POST',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(REMINDER_ACTION_TIMEOUT_MS),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Reminder-Secret': secret,
+      },
+      body: JSON.stringify({
+        action,
+        invoice_number: invoiceNumber,
+        action_token: actionToken,
+        callback_chat_id: null,
+        callback_from_user_id: null,
+      }),
+    });
+  } catch (error) {
+    // n8n may still finish the action: let the caller fall back to watching the invoice row.
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      return { ok: true, response: null, result: null, timedOut: true };
+    }
+    throw error;
+  }
 
   const text = await response.text();
 
   if (!response.ok) {
+    const result = parseReminderResult(text);
+    if (result?.message) {
+      throw new Error(`n8n rejected the action: ${result.message}${result.reason ? ` (${result.reason})` : ''}`);
+    }
+    if (GATEWAY_STATUSES.has(response.status)) {
+      // Do not report a failure the user would "fix" by pressing Resend again: watch the row.
+      return { ok: true, response: null, result: null, timedOut: true };
+    }
+    if (response.status >= 500) {
+      throw new Error(
+        `The n8n reminder workflow failed (HTTP ${response.status}). Check Telegram for the error alert before retrying.`,
+      );
+    }
     throw new Error(`n8n action failed: ${response.status} ${text.slice(0, 300)}`);
   }
 
-  return { ok: true, response: text || null };
+  return { ok: true, response: text || null, result: parseReminderResult(text), timedOut: false };
 }
 
 // Customer-invoice delete. Receiver: n8n "CRM Delete Main Invoice v4" on
