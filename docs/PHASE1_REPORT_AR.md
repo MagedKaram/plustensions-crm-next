@@ -73,3 +73,18 @@ Main v41، Reminder v6، Mollie v11، Delete v5، Accounting Delete v1.
 6. Deploy الـ CRM (التعديل في `app/api/actions/route.ts` و `app/actions.tsx`).
 
 **الرجوع:** Deactivate v6 و Activate v5. شيل الـ Error workflow من الإعدادات لو عايز توقف التنبيهات.
+
+---
+
+## 4) اتركّب على n8n يوم 5 ديسمبر 2026
+
+| الفلو | ID | الحالة |
+|---|---|---|
+| Invoice Error Alert v1 | `tlq1t5NfS1VcowDT` | شغال |
+| Reminder v6 Mollie Check Before Resend | `HwlO56CR7jK44apW` | شغال |
+| Reminder v5 No-Email Reminders | `VDNsOw5OzwQku0yH` | متوقف (للرجوع) |
+
+- الـ Error workflow اتظبط على: Main v41، Reminder v6، Mollie v11، Delete v5، Accounting Delete v1. الأربعة القديمة فضلوا شغالين بنفس النسخة، والـ staticData بتاعتهم ماتلمستش.
+- **اختبار التنبيه:** فلو مؤقت وقع عن قصد، والرسالة وصلت Telegram. الفلو المؤقت اتمسح.
+- **لسه ماتجربش:** Resend حقيقي على v6 (الخطوة 5 فوق). والـ CRM لسه محتاج deploy.
+- فلوز تانية شغالة ومش متظبط عليها التنبيه: HubSpot Sync، و CRM Delete v6، و Accounting Extractor v7.1.
