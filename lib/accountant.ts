@@ -1,6 +1,8 @@
+import { invoiceDayExpression } from './customers';
 import { query } from './db';
 import { UserFacingError } from './errors';
 import {
+  CRM_TIME_ZONE,
   daysOverdueExpression,
   effectiveDueDateExpression,
   invoiceDateExpression,
@@ -25,6 +27,8 @@ export type AccountantFollowUp = {
   total: string | number | null;
   currency: string | null;
   invoice_date: DbTimestamp | null;
+  /** 'YYYY-MM-DD': invoice_date, else the Amsterdam day of sent_at, else of created_at (invoiceDayExpression). */
+  invoice_day: string | null;
   /** 'YYYY-MM-DD' (to_char, no time-zone shift). */
   due_date: string | null;
   days_overdue: number | null;
@@ -33,6 +37,9 @@ export type AccountantFollowUp = {
   mollie_checkout: string | null;
   drive_file_url: string | null;
   accountant_handoff_at: DbTimestamp | null;
+  /** 'YYYY-MM-DD': Amsterdam calendar days of the two timestamps above (for the CSV export). */
+  last_customer_reminder_day: string | null;
+  accountant_handoff_day: string | null;
 };
 
 export type HandoffFilter = 'all' | 'new' | 'handed_over';
@@ -67,6 +74,9 @@ export async function getAccountantFollowUps(filter: HandoffFilter = 'all') {
        total,
        currency,
        ${invoiceDateExpression(columns)} AS invoice_date,
+       ${invoiceDayExpression(columns)} AS invoice_day,
+       ${columns.lastCustomerReminderAt ? `to_char(last_customer_reminder_at AT TIME ZONE '${CRM_TIME_ZONE}', 'YYYY-MM-DD')` : 'NULL::text'} AS last_customer_reminder_day,
+       ${columns.accountantHandoffAt ? `to_char(accountant_handoff_at AT TIME ZONE '${CRM_TIME_ZONE}', 'YYYY-MM-DD')` : 'NULL::text'} AS accountant_handoff_day,
        to_char(${effectiveDueDateExpression(columns)}, 'YYYY-MM-DD') AS due_date,
        ${daysOverdueExpression(columns)} AS days_overdue,
        COALESCE(reminder_count, 0)::int AS reminder_count,

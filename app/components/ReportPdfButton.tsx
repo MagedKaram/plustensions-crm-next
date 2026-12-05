@@ -2,56 +2,28 @@
 
 import { useState } from 'react';
 
-type Transaction = {
-  processed_at: string;
-  category: string;
-  company_name: string;
-  invoice_number: string;
-  invoice_date: string;
-  vat_number: string;
-  currency: string;
-  subtotal_excl_vat: string | null;
-  shipping_amount: string | null;
-  discount_amount: string | null;
-  vat_rate: string | null;
-  vat_amount: string | null;
-  total_amount: string | null;
-  payment_method: string | null;
-  iban: string | null;
-  payment_reference: string | null;
-  line_items: unknown;
-  google_drive_url: string | null;
-  processed_file_name: string | null;
-  status: string | null;
-  notes: string | null;
-};
+import { reportMoney, type BtwCurrencySummary } from '@/lib/btw';
+import type { ExcludedRow, MonthlyBreakdown, ReportRow, ReportSummary, UndatedRow } from '@/lib/reports';
 
-type Summary = {
-  currency: string;
-  invoice_count: string;
-  subtotal: string;
-  shipping: string;
-  discount: string;
-  vat: string;
-  total: string;
-};
-
-type Monthly = {
-  month: string;
-  currency: string;
-  invoice_count: string;
-  subtotal: string;
-  vat: string;
-  total: string;
+const EXCLUDED_LABELS: Record<string, string> = {
+  voided: 'Voided',
+  duplicate: 'Duplicate',
+  manual_review: 'Manual review',
+  other: 'Other',
 };
 
 type Props = {
   reportTitle: string;
   periodLabel: string;
   fileName: string;
-  transactions: Transaction[];
-  summary: Summary[];
-  monthlyBreakdown: Monthly[];
+  /** One sentence stating which records the totals include. */
+  includeNote: string;
+  transactions: ReportRow[];
+  summary: ReportSummary[];
+  monthlyBreakdown: MonthlyBreakdown[];
+  btw: BtwCurrencySummary[];
+  excluded: ExcludedRow[];
+  undated: UndatedRow[];
 };
 
 function asText(value: unknown) {
@@ -60,19 +32,6 @@ function asText(value: unknown) {
   }
 
   return String(value);
-}
-
-function money(value: unknown) {
-  const n = Number(value);
-
-  if (!Number.isFinite(n)) {
-    return '0.00';
-  }
-
-  return n.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
 }
 
 async function loadLogoDataUrl() {
@@ -102,20 +61,23 @@ export function ReportPdfButton({
   reportTitle,
   periodLabel,
   fileName,
+  includeNote,
   transactions,
   summary,
   monthlyBreakdown,
+  btw,
+  excluded,
+  undated,
 }: Props) {
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function downloadPdf() {
     try {
       setLoading(true);
+      setError(null);
 
-      const [{ jsPDF }, autoTableModule] = await Promise.all([
-        import('jspdf'),
-        import('jspdf-autotable'),
-      ]);
+      const [{ jsPDF }, autoTableModule] = await Promise.all([import('jspdf'), import('jspdf-autotable')]);
 
       const autoTable = autoTableModule.default;
 
@@ -133,8 +95,50 @@ export function ReportPdfButton({
       const brandColor: [number, number, number] = [174, 124, 91];
       const darkText: [number, number, number] = [35, 35, 35];
       const mutedText: [number, number, number] = [110, 110, 110];
+      const warnText: [number, number, number] = [180, 83, 9];
       const lightFill: [number, number, number] = [248, 246, 243];
       const borderColor: [number, number, number] = [227, 221, 214];
+
+      const tableStyles = {
+        theme: 'grid' as const,
+        margin: { left: 12, right: 12 },
+        styles: {
+          fontSize: 8.5,
+          cellPadding: 2.7,
+          textColor: darkText,
+          lineColor: borderColor,
+          lineWidth: 0.1,
+          valign: 'middle' as const,
+        },
+        headStyles: {
+          fillColor: brandColor,
+          textColor: [255, 255, 255] as [number, number, number],
+          fontStyle: 'bold' as const,
+          halign: 'center' as const,
+        },
+        alternateRowStyles: {
+          fillColor: [252, 252, 252] as [number, number, number],
+        },
+      };
+
+      function lastY(fallback: number) {
+        return (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? fallback;
+      }
+
+      /** Section title at y; starts a new page (with header) when too close to the bottom. */
+      function sectionTitle(title: string, y: number) {
+        let top = y;
+        if (top > pageHeight - 40) {
+          doc.addPage();
+          drawHeader();
+          top = 42;
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(12);
+        doc.setTextColor(...darkText);
+        doc.text(title, 12, top);
+        return top + 4;
+      }
 
       function drawHeader() {
         doc.setFillColor(...lightFill);
@@ -163,12 +167,7 @@ export function ReportPdfButton({
 
         doc.setTextColor(...mutedText);
         doc.setFontSize(8);
-        doc.text(
-          `Generated: ${new Date().toLocaleString('en-GB')}`,
-          pageWidth - 14,
-          16,
-          { align: 'right' }
-        );
+        doc.text(`Generated: ${new Date().toLocaleString('en-GB')}`, pageWidth - 14, 16, { align: 'right' });
       }
 
       function drawFooter() {
@@ -191,104 +190,109 @@ export function ReportPdfButton({
 
       drawHeader();
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(12);
-      doc.setTextColor(...darkText);
-      doc.text('Summary', 12, 42);
+      // What the totals include.
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(...mutedText);
+      doc.text(`Included: ${includeNote}`, 12, 39);
+
+      let y = sectionTitle('Summary', 46);
 
       autoTable(doc, {
-        startY: 46,
-        head: [[
-          'Currency',
-          'Invoices',
-          'Subtotal',
-          'VAT',
-          'Shipping',
-          'Discount',
-          'Total',
-        ]],
+        ...tableStyles,
+        startY: y,
+        head: [['Currency', 'Invoices', 'Subtotal', 'VAT', 'Shipping', 'Discount', 'Total']],
         body: summary.map((row) => [
           row.currency || '—',
           row.invoice_count || '0',
-          money(row.subtotal),
-          money(row.vat),
-          money(row.shipping),
-          money(row.discount),
-          money(row.total),
+          reportMoney(row.subtotal, row.currency),
+          reportMoney(row.vat, row.currency),
+          reportMoney(row.shipping, row.currency),
+          reportMoney(row.discount, row.currency),
+          reportMoney(row.total, row.currency),
         ]),
-        theme: 'grid',
-        margin: { left: 12, right: 12 },
-        styles: {
-          fontSize: 9,
-          cellPadding: 3,
-          textColor: darkText,
-          lineColor: borderColor,
-          lineWidth: 0.1,
-          halign: 'center',
-          valign: 'middle',
-        },
-        headStyles: {
-          fillColor: brandColor,
-          textColor: [255, 255, 255],
-          fontStyle: 'bold',
-          halign: 'center',
-        },
-        bodyStyles: {
-          fillColor: [255, 255, 255],
-        },
-        alternateRowStyles: {
-          fillColor: [252, 252, 252],
-        },
+        columnStyles: { 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' }, 6: { halign: 'right' } },
       });
 
-      if (monthlyBreakdown.length) {
-        const afterSummaryY =
-          // @ts-expect-error jspdf-autotable internal field
-          (doc.lastAutoTable?.finalY || 46) + 10;
+      // BTW per rate.
+      if (btw.length) {
+        y = sectionTitle('VAT (BTW) per rate', lastY(y) + 10);
+        const body: string[][] = [];
+        for (const cur of btw) {
+          for (const row of cur.rows) {
+            body.push([cur.currency, row.label, String(row.count), reportMoney(row.base, cur.currency), reportMoney(row.vat, cur.currency)]);
+          }
+          body.push([cur.currency, 'Total', '', reportMoney(cur.totalBase, cur.currency), reportMoney(cur.totalVat, cur.currency)]);
+          if (cur.difference !== 0) {
+            body.push([
+              cur.currency,
+              'Difference to period VAT total',
+              '',
+              '',
+              reportMoney(cur.difference, cur.currency),
+            ]);
+          }
+        }
+        autoTable(doc, {
+          ...tableStyles,
+          startY: y,
+          head: [['Currency', 'Rate', 'Records', 'Base (excl. VAT)', 'VAT']],
+          body,
+          columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' } },
+          didParseCell(data) {
+            const label = String(data.row.raw && (data.row.raw as string[])[1]);
+            if (data.section === 'body' && (label === 'Total' || label.startsWith('Difference'))) {
+              data.cell.styles.fontStyle = 'bold';
+            }
+            if (data.section === 'body' && label.startsWith('Difference')) {
+              data.cell.styles.textColor = warnText;
+            }
+          },
+        });
+      }
 
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(12);
-        doc.setTextColor(...darkText);
-        doc.text('Monthly Breakdown', 12, afterSummaryY);
+      // Not included / needs a date.
+      if (excluded.length || undated.length) {
+        y = sectionTitle('Not in these totals', lastY(y) + 10);
+        const body: string[][] = [
+          ...excluded.map((row) => [
+            EXCLUDED_LABELS[row.reason] || row.reason,
+            row.currency,
+            row.count,
+            reportMoney(row.total, row.currency),
+          ]),
+          ...undated.map((row) => [
+            'No invoice date (cannot be placed in a period)',
+            row.currency,
+            row.count,
+            reportMoney(row.total, row.currency),
+          ]),
+        ];
+        autoTable(doc, {
+          ...tableStyles,
+          startY: y,
+          head: [['Reason', 'Currency', 'Records', 'Total']],
+          body,
+          columnStyles: { 3: { halign: 'right' } },
+        });
+      }
+
+      if (monthlyBreakdown.length) {
+        y = sectionTitle('Monthly Breakdown', lastY(y) + 10);
 
         autoTable(doc, {
-          startY: afterSummaryY + 4,
-          head: [[
-            'Month',
-            'Currency',
-            'Invoices',
-            'Subtotal',
-            'VAT',
-            'Total',
-          ]],
+          ...tableStyles,
+          startY: y,
+          head: [['Month', 'Currency', 'Invoices', 'Subtotal', 'VAT', 'Total']],
           body: monthlyBreakdown.map((row) => [
             row.month,
             row.currency,
             row.invoice_count,
-            money(row.subtotal),
-            money(row.vat),
-            money(row.total),
+            reportMoney(row.subtotal, row.currency),
+            reportMoney(row.vat, row.currency),
+            reportMoney(row.total, row.currency),
           ]),
-          theme: 'grid',
-          margin: { left: 12, right: 12 },
-          styles: {
-            fontSize: 8.5,
-            cellPadding: 2.7,
-            textColor: darkText,
-            lineColor: borderColor,
-            lineWidth: 0.1,
-            halign: 'center',
-            valign: 'middle',
-          },
-          headStyles: {
-            fillColor: brandColor,
-            textColor: [255, 255, 255],
-            fontStyle: 'bold',
-            halign: 'center',
-          },
-          alternateRowStyles: {
-            fillColor: [252, 252, 252],
-          },
+          columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' } },
         });
       }
 
@@ -306,28 +310,17 @@ export function ReportPdfButton({
         invoice: asText(row.invoice_number),
         vat: asText(row.vat_number),
         currency: asText(row.currency),
-        subtotal: money(row.subtotal_excl_vat),
-        vatAmount: money(row.vat_amount),
-        total: money(row.total_amount),
-        status: asText(row.status),
+        subtotal: reportMoney(row.subtotal_excl_vat, row.currency),
+        vatAmount: reportMoney(row.vat_amount, row.currency),
+        total: reportMoney(row.total_amount, row.currency),
+        status: row.is_duplicate && row.status !== 'duplicate' ? `${asText(row.status)} (duplicate)` : asText(row.status),
         file: row.google_drive_url ? 'Open' : '—',
         fileUrl: row.google_drive_url || '',
       }));
 
       autoTable(doc, {
         startY: 46,
-        head: [[
-          'Date',
-          'Company',
-          'Invoice #',
-          'VAT #',
-          'Currency',
-          'Subtotal',
-          'VAT',
-          'Total',
-          'Status',
-          'File',
-        ]],
+        head: [['Date', 'Company', 'Invoice #', 'VAT #', 'Currency', 'Subtotal', 'VAT', 'Total', 'Status', 'File']],
         body: rows.map((row) => [
           row.date,
           row.company,
@@ -365,15 +358,15 @@ export function ReportPdfButton({
           fillColor: [252, 252, 252],
         },
         columnStyles: {
-          0: { cellWidth: 23, halign: 'center' }, // Date
-          1: { cellWidth: 44 },                   // Company
-          2: { cellWidth: 27, halign: 'center' }, // Invoice #
-          3: { cellWidth: 32, halign: 'center' }, // VAT #
+          0: { cellWidth: 22, halign: 'center' }, // Date
+          1: { cellWidth: 42 }, // Company
+          2: { cellWidth: 26, halign: 'center' }, // Invoice #
+          3: { cellWidth: 30, halign: 'center' }, // VAT #
           4: { cellWidth: 15, halign: 'center' }, // Currency
-          5: { cellWidth: 23, halign: 'right' },  // Subtotal
-          6: { cellWidth: 20, halign: 'right' },  // VAT
-          7: { cellWidth: 23, halign: 'right' },  // Total
-          8: { cellWidth: 20, halign: 'center' }, // Status
+          5: { cellWidth: 26, halign: 'right' }, // Subtotal
+          6: { cellWidth: 23, halign: 'right' }, // VAT
+          7: { cellWidth: 26, halign: 'right' }, // Total
+          8: { cellWidth: 26, halign: 'center' }, // Status
           9: { cellWidth: 12, halign: 'center' }, // File
         },
         didParseCell(data) {
@@ -394,13 +387,7 @@ export function ReportPdfButton({
             const row = rows[data.row.index];
 
             if (row.fileUrl) {
-              doc.link(
-                data.cell.x,
-                data.cell.y,
-                data.cell.width,
-                data.cell.height,
-                { url: row.fileUrl }
-              );
+              doc.link(data.cell.x, data.cell.y, data.cell.width, data.cell.height, { url: row.fileUrl });
             }
           }
         },
@@ -408,22 +395,24 @@ export function ReportPdfButton({
 
       drawFooter();
       doc.save(`${fileName}.pdf`);
-    } catch (error) {
-      console.error(error);
-      alert('Could not generate PDF report.');
+    } catch (err) {
+      console.error(err);
+      setError('Could not generate the PDF report. Try again.');
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <button
-      type="button"
-      className="btn btn-primary"
-      onClick={downloadPdf}
-      disabled={loading}
-    >
-      {loading ? 'Generating PDF...' : 'Download PDF'}
-    </button>
+    <>
+      <button type="button" className="btn" onClick={downloadPdf} disabled={loading} aria-busy={loading}>
+        {loading ? 'Generating PDF...' : 'Download PDF'}
+      </button>
+      {error ? (
+        <span role="alert" className="muted">
+          {error}
+        </span>
+      ) : null}
+    </>
   );
 }

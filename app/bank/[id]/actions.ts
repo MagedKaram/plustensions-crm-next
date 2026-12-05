@@ -1,88 +1,31 @@
 'use server';
 
-import {
-  revalidatePath,
-} from 'next/cache';
+import type { ActionResult } from '@/lib/action-result';
+import { makeAccountingActions } from '@/lib/accounting/actions';
 
-import {
-  redirect,
-} from 'next/navigation';
+const expenses = makeAccountingActions('expenses');
 
-import {
-  updateBankInvoice,
-  deleteBankInvoice,
-} from '@/lib/bank';
-
-import {
-  UserFacingError,
-} from '@/lib/errors';
-
-import {
-  assertSession,
-} from '@/lib/session-server';
-
-export async function saveBankInvoice(
-  id: number,
-  formData: FormData,
-) {
-  await assertSession();
-
-  const status = String(
-    formData.get('status') ||
-      'success',
-  );
-
-  const notes = String(
-    formData.get('notes') ||
-      '',
-  );
-
-  const reviewReason = String(
-    formData.get(
-      'review_reason',
-    ) || '',
-  );
-
-  await updateBankInvoice(
-    id,
-    status,
-    notes,
-    reviewReason,
-  );
-
-  revalidatePath('/bank');
-
-  revalidatePath(
-    `/bank/${id}`,
-  );
+/** Save the edited fields (accounting.edit). */
+export async function saveBankInvoice(id: number, previous: ActionResult | null, formData: FormData) {
+  return expenses.save(id, previous, formData);
 }
 
-export async function deleteBankInvoiceAction(
-  id: number,
-  formData: FormData,
-) {
-  await assertSession();
+/** Clear the duplicate mark (accounting.edit). */
+export async function clearBankDuplicate(id: number, previous: ActionResult | null, formData: FormData) {
+  return expenses.clearDuplicate(id, previous, formData);
+}
 
-  const confirmation = String(
-    formData.get(
-      'delete_confirmation',
-    ) || '',
-  ).trim();
+/** Void with a reason (accounting.void). */
+export async function voidBankInvoice(id: number, previous: ActionResult | null, formData: FormData) {
+  return expenses.void(id, previous, formData);
+}
 
-  if (
-    confirmation !==
-    'DELETE'
-  ) {
-    throw new UserFacingError(
-      'Type DELETE to confirm invoice deletion.',
-    );
-  }
+/** Undo a void (accounting.void). */
+export async function restoreBankInvoice(id: number, previous: ActionResult | null, formData: FormData) {
+  return expenses.restore(id, previous, formData);
+}
 
-  await deleteBankInvoice(
-    id,
-  );
-
-  revalidatePath('/bank');
-
-  redirect('/bank');
+/** Hard delete after the user typed DELETE (accounting.delete), then redirect to /bank. */
+export async function deleteBankInvoiceAction(id: number, previous: ActionResult | null, formData: FormData) {
+  return expenses.deleteFromDetail(id, previous, formData);
 }

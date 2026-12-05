@@ -137,7 +137,7 @@ export function todayExpression() {
 /**
  * SQL date: the effective due date = due_date, else invoice_date + payment term, else
  * the Amsterdam calendar day of sent_at + payment term (same fallback chain as the
- * Invoice Reminder v4 workflow, so undated but e-mailed invoices are judged the same
+ * Invoice Reminder v8/v9 workflow, so undated but e-mailed invoices are judged the same
  * way in both places). Only existing columns are used; NULL::date when none exists.
  */
 export function effectiveDueDateExpression(columns: InvoiceOptionalColumns) {

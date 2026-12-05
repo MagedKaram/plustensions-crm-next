@@ -20,6 +20,15 @@ Next.js CRM واحد بيجمع **فواتير العملاء** (جدول `invoi
 | `/tax/invoices/[id]` | تفاصيل الفاتورة + line items + تعديل الحالة/الملاحظات |
 | `/tax/upload` | رفع فاتورة (PDF/صورة) لـ n8n |
 | `/api/tax/export` | تحميل CSV لسجلات الضرائب. الـ IBAN متخبي (`NL91 **** **** **** 4300`) إلا لو `?iban=full`. فلاتر اختيارية: `q`، `status`، `from`، `to` (YYYY-MM-DD). |
+| `/invoices/[number]` | تفاصيل فاتورة العميل + الـ timeline (كل الأحداث مين عملها وامتى) + الأزرار |
+| `/customers/[key]` + `/statement` | صفحة العميل (فلوس مفتوحة/متأخرة لكل عملة) + كشف حساب يتطبع |
+| `/accountant` | الفواتير اللي محتاجة متابعة المحاسب |
+| `/bank`, `/bank/[id]` | المصروفات (Expenses): نفس شكل البضاعة، تعديل، إلغاء (void)، تصدير |
+| `/reports/goods`, `/reports/expenses` | تقارير شهر / ربع / سنة + ملخص BTW لكل نسبة + PDF |
+| `/reports/pnl` | الأرباح والخسائر (Invoiced أو Paid) + تقدير موقف الـ VAT + CSV |
+| `/periods` | قفل الأرباع (بعد القفل مفيش تعديل/إلغاء/حذف لسجلات الربع ده) |
+| `/users` | المستخدمين والأدوار (admin بس) |
+| `/api/invoices/export`, `/api/bank/export` | CSV لفواتير العملاء وللمصروفات بنفس فلاتر الصفحة |
 | `/login`, `/api/logout` | دخول / خروج |
 | `/api/health` | صحة السيرفر (public). من غير login بيرجع `{"ok": true}` بس؛ التفاصيل (الـ config flags والـ hosts) بتظهر بس لو انت عامل login. |
 
@@ -28,7 +37,7 @@ Next.js CRM واحد بيجمع **فواتير العملاء** (جدول `invoi
 | Variable | Required | الوصف |
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres بتاع جدول `invoices`. داخل Coolify استخدم الـ internal host وبورت `5432`. |
-| `CRM_USERNAME` / `CRM_PASSWORD` | yes | بيانات الدخول. |
+| `CRM_USERNAME` / `CRM_PASSWORD` | yes | الـ admin الاحتياطي (break-glass): بيشتغل دايماً حتى لو الـ DB واقعة. المستخدمين العاديين بيتعملوا من `/users`. |
 | `CRM_AUTH_TOKEN` | yes | سر طويل وعشوائي. بيتستخدم لتوقيع كوكي الـ session لو `CRM_SESSION_SECRET` مش متظبط. |
 | `CRM_SESSION_SECRET` | optional | السر اللي بيوقّع (HMAC) كوكي الـ session. لو فاضي بيستخدم `CRM_AUTH_TOKEN`. لازم 16 حرف على الأقل (وإلا محدش هيعرف يعمل login)، استخدم قيمة طويلة وعشوائية (مثلاً `openssl rand -hex 32`). |
 | `CRM_SESSION_VERSION` | optional | default `1`. غيّره (`2`، `3`، ...) واعمل redeploy عشان تعمل logout لكل المتصفحات مرة واحدة. |
@@ -41,11 +50,45 @@ Next.js CRM واحد بيجمع **فواتير العملاء** (جدول `invoi
 | `CURRENCY_SYMBOL` | optional | رمز العملة في قسم الضرائب (default €). |
 | `N8N_UPLOAD_WEBHOOK_URL` + `N8N_WEBHOOK_TOKEN` | for upload | webhook استقبال الفواتير في n8n. |
 | `TAX_UPLOAD_MAX_MB` / `TAX_UPLOAD_TIMEOUT_MS` | optional | أقصى حجم للملف (1..50 ميجا، الافتراضي 15)، ووقت انتظار n8n (5000..300000 ms، الافتراضي 180000). |
+| `BANK_DATABASE_URL` / `BANK_INVOICE_TABLE` | optional | قاعدة وجدول المصروفات (default `bank_invoice_records`). لو فاضي بيستخدم `TAX_DATABASE_URL` ثم `DATABASE_URL`. |
+| `N8N_CUSTOMER_DELETE_WEBHOOK_URL` / `N8N_ACCOUNTING_DELETE_WEBHOOK_URL` | optional | webhooks الحذف (delete v7 / accounting delete v2). الافتراضي من `N8N_BASE_URL`. |
+| `REMINDER_MAX_CUSTOMER_REMINDERS` | optional | عدد التذكيرات قبل ما الفاتورة تروح للمحاسب (1..10، الافتراضي 3). لازم تبقى نفس القيمة في n8n. |
+| `RESEND_COOLDOWN_HOURS` | optional | ساعات بين تذكيرين من الـ CRM (الافتراضي 24، `0` = من غير، أقصى 168). |
+| `PAYMENT_TERM_DAYS` | optional | مدة السداد لو الفاتورة ملهاش due_date (الافتراضي 14). |
 
 > مهم بخصوص الدمج: فواتير العملاء (`invoices`) وفواتير الموردين (`invoice_records`) ممكن يكونوا في قاعدتين مختلفتين.
 > لو في نفس القاعدة، `DATABASE_URL` لوحده كفاية. لو في قاعدتين، ظبط `TAX_DATABASE_URL` كمان.
 
 انسخ `.env.example` لـ `.env` واملا القيم.
+
+## المستخدمين والأدوار
+
+بعد ما `DB Migrations v2` يشتغل في n8n (بيعمل جداول `crm_users` و`crm_audit_log` و`accounting_period_locks`):
+
+1. ادخل بالـ admin الاحتياطي (`CRM_USERNAME` / `CRM_PASSWORD`).
+2. افتح `/users` ← Create user: اسم المستخدم، الاسم الظاهر، الدور، وباسورد (10 حروف على الأقل، مش زي اسم المستخدم).
+3. كل واحد يدخل باسمه. كل حركة بتتسجل باسمه (`crm:<username>`) في الـ timeline والـ audit log.
+
+| الدور | يقدر يعمل |
+|---|---|
+| admin | كل حاجة: الحذف، إصلاح فاتورة واقفة في `sending`، المستخدمين |
+| operator | فواتير العملاء يومياً: resend / snooze / mark paid، تسليم للمحاسب، تصدير |
+| accountant | البضاعة والمصروفات والتقارير والـ P&L والتصدير (حتى الـ IBAN كامل) وقفل الأرباع؛ يشوف فواتير العملاء من غير ما يغيّرها |
+
+"Sign out everywhere" في صفحة المستخدم بيطلّعه من كل الأجهزة. المستخدم المتوقف بيخرج في خلال 30 ثانية.
+قبل ما الـ migration تتعمل، الـ CRM شغال عادي بالـ admin الاحتياطي بس، والمزايا الجديدة اللي محتاجة أعمدة جديدة بتختفي أو بتقول "run DB Migrations v2".
+
+## Tests and checks
+
+```bash
+npm run typecheck   # tsc --noEmit
+npm run lint        # eslint
+npm test            # vitest (tests/**/*.test.ts)
+npm run build
+```
+
+نفس الخطوات بتشتغل في GitHub Actions (`.github/workflows/ci.yml`) على كل push و PR، ومعاها `npm audit --omit=dev`.
+عقود الـ webhooks بين الـ CRM و n8n وشكل الـ DB موجودين في [docs/contracts.md](docs/contracts.md).
 
 ## Run locally
 
@@ -87,4 +130,4 @@ npm run dev            # http://localhost:3000
 
 ## Invoice sorting
 
-Invoices are sorted by numeric invoice number descending, so the newest sequence appears like 1591, 1590, 1589.
+By default invoices are sorted by numeric invoice number descending, so the newest sequence appears like 1591, 1590, 1589. Column headers on `/` change the sort (number, date, due, customer, total, status, overdue).

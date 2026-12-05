@@ -34,7 +34,7 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
 
   return (
     <>
-      {error ? <div className="login-error">{error}</div> : null}
+      {error ? <div className="login-error" role="alert">{error}</div> : null}
       <form onSubmit={submit} className="login-form">
         <div>
           <label htmlFor="username">Username</label>

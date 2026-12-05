@@ -5,8 +5,10 @@ const webhookPath = '/webhook/invoice-reminder-action';
 export type ReminderAction = 'resend' | 'snooze' | 'paid';
 
 /**
- * What Reminder v7 answers. Older versions answer "started" right away, so `result` is null
- * and the caller falls back to polling the invoice row.
+ * What the reminder flow answers in CRM mode (reminder v9 "Invoice Reminder - v9 Paid Details +
+ * Params", and the previous live version reminder v8, which uses the same {ok, outcome, message,
+ * reason} shape). A body without that shape (for example an answer from a proxy) gives
+ * `result = null`, and the caller falls back to polling the invoice row.
  */
 export type ReminderActionResult = {
   ok: boolean;
@@ -31,6 +33,15 @@ const REMINDER_ACTION_TIMEOUT_MS = 80000;
 // A proxy/gateway gave up while n8n may still be running the action. Not a final answer.
 const GATEWAY_STATUSES = new Set([502, 503, 504, 524]);
 
+/** Drops undefined, null and '' values, so optional webhook fields are only sent when set. */
+export function definedOnly<T extends Record<string, unknown>>(value: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item !== undefined && item !== null && item !== '') out[key as keyof T] = item as T[keyof T];
+  }
+  return out;
+}
+
 function parseReminderResult(text: string): ReminderActionResult | null {
   if (!text) return null;
   try {
@@ -49,10 +60,24 @@ function parseReminderResult(text: string): ReminderActionResult | null {
   }
 }
 
+/**
+ * Optional fields of the reminder webhook body. Reminder v9 reads them (paid date, method and
+ * note for Mark paid, and the CRM user as audit actor). Reminder v8 ignores them: with v8 live,
+ * Mark paid stores paid_at = now() and no payment method, and app/api/actions/route.ts answers
+ * with a warning when the stored values differ from the requested ones.
+ */
+export type ReminderActionExtras = {
+  paid_at?: string;
+  payment_method?: string;
+  payment_note?: string;
+  actor?: string;
+};
+
 export async function callReminderAction(
   action: ReminderAction,
   invoiceNumber: string,
   actionToken: string,
+  extras: ReminderActionExtras = {},
 ) {
   const baseUrl = process.env.N8N_BASE_URL?.replace(/\/+$/, '');
   const secret = process.env.REMINDER_WEBHOOK_SECRET?.trim();
@@ -85,6 +110,7 @@ export async function callReminderAction(
         action_token: actionToken,
         callback_chat_id: null,
         callback_from_user_id: null,
+        ...definedOnly(extras),
       }),
     });
   } catch (error) {
@@ -123,10 +149,27 @@ export async function callReminderAction(
   return { ok: true, response: text || null, result: parseReminderResult(text), timedOut: false };
 }
 
-// Customer-invoice delete. Receiver: n8n "CRM Delete Main Invoice v4" on
-// /webhook/invoice-delete-everywhere, payload {invoice_number, confirm}.
+// Customer-invoice delete. Receiver: n8n "CRM Delete Main Invoice v7 - Params" (delete v7) on
+// /webhook/invoice-delete-everywhere, payload {invoice_number, confirm, actor?}. Delete v7 reads
+// actor for its 'deleted' audit event (an invalid actor never blocks: it is stored as rejected_actor);
+// the previous version, delete v6, accepts the same body and ignores actor (actor 'crm').
 // Goods/Expense deletes use a different contract and URL (lib/delete-everywhere.ts).
 const CUSTOMER_DELETE_PATH = '/webhook/invoice-delete-everywhere';
+
+/** Invoice numbers delete v7 accepts (anything else: 400 'Invalid invoice_number'). */
+export const DELETABLE_INVOICE_NUMBER = /^[A-Za-z0-9._-]+$/;
+
+export function isDeletableInvoiceNumber(invoiceNumber: string): boolean {
+  return DELETABLE_INVOICE_NUMBER.test(invoiceNumber);
+}
+
+/** 400 text for a number delete v7 would refuse; the number is quoted with JSON escaping. */
+export function undeletableInvoiceNumberMessage(invoiceNumber: string): string {
+  return (
+    `Invoice number ${JSON.stringify(invoiceNumber.slice(0, 100))} contains characters the delete workflow does not accept ` +
+    `(only letters, digits, '.', '_' and '-'), so this invoice cannot be deleted through the CRM. Nothing was changed.`
+  );
+}
 
 export function customerDeleteUrl() {
   // N8N_DELETE_INVOICE_WEBHOOK_URL is the legacy name. It is still honoured so an
@@ -139,8 +182,34 @@ export function customerDeleteUrl() {
   return baseUrl ? baseUrl + CUSTOMER_DELETE_PATH : '';
 }
 
-export async function callDeleteInvoice(invoiceNumber: string) {
-  const token = process.env.N8N_WEBHOOK_TOKEN || process.env.REMINDER_WEBHOOK_SECRET;
+// n8n archives the Mollie link and deletes the Drive files before it answers; give it a minute.
+export const CUSTOMER_DELETE_TIMEOUT_MS = 60000;
+
+/**
+ * The delete webhook gave no answer in time. The outcome is unknown (n8n may still finish the
+ * delete and write its own 'deleted' event), so callers must not record it as a failure.
+ */
+export class DeleteUnconfirmedError extends UserFacingError {
+  constructor() {
+    super(
+      'n8n gave no answer in time. Refresh the page to see whether the invoice was deleted before trying again.',
+      504,
+    );
+    this.name = 'DeleteUnconfirmedError';
+  }
+}
+
+export function isDeleteUnconfirmedError(error: unknown): error is DeleteUnconfirmedError {
+  return error instanceof DeleteUnconfirmedError;
+}
+
+export async function callDeleteInvoice(
+  invoiceNumber: string,
+  options: { actor?: string; timeoutMs?: number } = {},
+) {
+  // Delete v6/v7 compare X-CRM-Token with N8N_WEBHOOK_TOKEN only, so the old REMINDER_WEBHOOK_SECRET
+  // fallback could never succeed; it is gone. Trimmed like the goods/expense delete.
+  const token = process.env.N8N_WEBHOOK_TOKEN?.trim();
   const url = customerDeleteUrl();
 
   if (!url || !token) {
@@ -150,21 +219,37 @@ export async function callDeleteInvoice(invoiceNumber: string) {
     );
   }
 
-  const response = await fetch(url, {
-    method: 'POST',
-    cache: 'no-store',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CRM-Token': token,
-    },
-    body: JSON.stringify({
-      invoice_number: invoiceNumber,
-      confirm: invoiceNumber,
-    }),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? CUSTOMER_DELETE_TIMEOUT_MS);
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      cache: 'no-store',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CRM-Token': token,
+      },
+      body: JSON.stringify({
+        invoice_number: invoiceNumber,
+        confirm: invoiceNumber,
+        ...definedOnly({ actor: options.actor }),
+      }),
+    });
+    text = await response.text();
+  } catch (error) {
+    if (controller.signal.aborted) {
+      // n8n may still finish the delete: say so instead of inviting a blind retry.
+      throw new DeleteUnconfirmedError();
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 
   let data: unknown = null;
-  const text = await response.text();
   if (text) {
     try {
       data = JSON.parse(text);

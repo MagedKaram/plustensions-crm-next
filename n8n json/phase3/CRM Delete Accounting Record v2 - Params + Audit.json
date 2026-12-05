@@ -1,0 +1,322 @@
+{
+  "name": "CRM Delete Accounting Record v2 - Params + Audit",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "crm-delete-accounting-record",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "2bd65b92-963d-4486-a56c-3966ef2a8ce2",
+      "name": "CRM Accounting Delete Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "dc3b0fd8-e298-4031-a9aa-d64ce6ad1575"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deletes ONE Goods (invoice_records) or Expense (bank_invoice_records) row.\n// Contract (CRM lib/delete-everywhere.ts):\n//   header X-CRM-Token: N8N_WEBHOOK_TOKEN\n//   body   {kind: 'goods'|'expense', route: 'current'|'bank', id, dedupe_key, confirm: String(id),\n//           actor?: 'crm:<username>'}   (actor is optional; v1 callers do not send it)\n// The row is deleted only when BOTH id and dedupe_key match, so a stale or wrong id\n// can never delete a different record. Customer invoices are NOT handled here.\n// v2: nothing here becomes SQL text; the values are query parameters of \"Delete Accounting Row\".\nconst input = $input.first().json || {};\nconst body = input.body || {};\nconst headers = input.headers || {};\n\n// v2: crypto.timingSafeEqual on sha256 digests (equal length, constant time).\nconst c = require('crypto');\nconst sha = (v) => c.createHash('sha256').update(String(v ?? '')).digest();\nconst safeEqual = (a, b) => c.timingSafeEqual(sha(a), sha(b));\nconst fail = (statusCode, error) => [{ json: { ok: false, statusCode, error } }];\n\nconst expected = String($env.N8N_WEBHOOK_TOKEN || '');\nif (!expected) return fail(500, 'N8N_WEBHOOK_TOKEN is not configured in n8n');\nconst token = String(headers['x-crm-token'] ?? '');\nif (!safeEqual(token, expected)) return fail(401, 'Unauthorized');\n\nconst TABLES = {\n  goods: String($env.TAX_INVOICE_TABLE || 'invoice_records'),\n  expense: String($env.BANK_INVOICE_TABLE || 'bank_invoice_records'),\n};\nconst routeToKind = { current: 'goods', bank: 'expense' };\nconst kind = String(body.kind || routeToKind[String(body.route || '')] || '');\nif (!Object.prototype.hasOwnProperty.call(TABLES, kind)) return fail(400, 'kind must be goods or expense');\nif (body.route && routeToKind[String(body.route)] !== kind) return fail(400, 'kind and route do not match');\nconst table = TABLES[kind];\nif (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) return fail(500, 'Invalid table name configured');\n\nconst id = Number(body.id);\nif (!Number.isSafeInteger(id) || id <= 0) return fail(400, 'Invalid id');\nif (String(body.confirm ?? '') !== String(id)) return fail(400, 'confirm must equal the id');\nconst dedupeKey = String(body.dedupe_key ?? '');\nif (!dedupeKey || dedupeKey.length > 500 || /\\u0000/.test(dedupeKey)) return fail(400, 'dedupe_key is required');\n\n// v2: optional CRM user for the audit row. A value that does not match crm:<username> never blocks\n// the delete: the actor falls back to 'crm' and the rejected value goes into the audit details.\nlet actor = 'crm';\nlet actorRejected = null;\nconst rawActor = body.actor;\nif (rawActor !== undefined && rawActor !== null && String(rawActor).trim() !== '') {\n  const a = String(rawActor).trim();\n  if (typeof rawActor === 'string' && /^crm:[A-Za-z0-9._@-]{1,60}$/.test(a)) actor = a;\n  else actorRejected = a.replace(/[\\x00-\\x1f\\x7f]/g, ' ').slice(0, 100);\n}\n\nreturn [{ json: {\n  ok: true,\n  kind,\n  // Unquoted names fold to lower case in Postgres; the :name filter quotes, so pass the folded name.\n  table: table.toLowerCase(),\n  id,\n  dedupe_key: dedupeKey,\n  actor,\n  actor_rejected: actorRejected,\n  audit_area: kind === 'expense' ? 'expenses' : 'goods',\n} }];"
+      },
+      "id": "92fad005-6469-480a-a8be-4f485a4dfaa8",
+      "name": "Prepare Accounting Delete",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "92a539cb-2787-4600-a0a7-6d6d099b9840",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "815ba848-d397-4aa1-a4c6-907851a8ab09",
+      "name": "Request Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.ok ? 200 : ($json.statusCode || 400) }}"
+        }
+      },
+      "id": "36b2351d-d5e3-4949-a3bb-fe9fac15eaeb",
+      "name": "Respond Request Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        720,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- v2: delete ONE row (query parameter 2 = id AND parameter 3 = dedupe_key must match) and write the\n-- crm_audit_log row in the same statement. Parameter 1 is the table name from the validated env\n-- (pg-promise :name filter = quoted identifier). Parameter 6 is an actor value the CRM sent that was\n-- not valid (else NULL); it is kept in the audit details as rejected_actor.\nWITH d AS (\n  DELETE FROM $1:name\n  WHERE id = $2::bigint AND dedupe_key = $3::text\n  RETURNING id, invoice_number, company_name, google_drive_url, dedupe_key\n), audit AS (\n  INSERT INTO crm_audit_log (area, entity_id, action, actor, details)\n  SELECT $4::text, d.id::text, 'delete', $5::text,\n         jsonb_build_object('invoice_number', d.invoice_number, 'company_name', d.company_name,\n                            'google_drive_url', d.google_drive_url, 'dedupe_key', d.dedupe_key)\n         || CASE WHEN $6::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('rejected_actor', $6::text) END\n  FROM d\n  RETURNING id\n)\nSELECT\n  (SELECT COUNT(*) FROM d)::int AS deleted_count,\n  (SELECT id FROM d LIMIT 1) AS id,\n  (SELECT invoice_number FROM d LIMIT 1) AS invoice_number,\n  (SELECT company_name FROM d LIMIT 1) AS company_name,\n  (SELECT google_drive_url FROM d LIMIT 1) AS google_drive_url,\n  (SELECT COUNT(*) FROM audit)::int AS audit_rows;",
+        "options": {
+          "queryReplacement": "={{ [ $json.table, $json.id, $json.dedupe_key, $json.audit_area, $json.actor, $json.actor_rejected ?? null ] }}"
+        }
+      },
+      "id": "18613f96-e99c-4320-a72d-d7b9e6db24b1",
+      "name": "Delete Accounting Row",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1392,
+        220
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $('Prepare Accounting Delete').first().json;\nconst row = $input.first().json || {};\n// continueOnFail output: {message, error: {...}}; a spread Error has no own 'message'.\nconst errorText = row.error\n  ? (row.message || row.error.message || row.error.description || (typeof row.error === 'string' ? row.error : JSON.stringify(row.error)))\n  : '';\nif (errorText) {\n  return [{ json: { ok: false, statusCode: 500, error: 'Database delete failed', details: String(errorText).slice(0, 300), kind: req.kind, id: req.id } }];\n}\nif (Number(row.deleted_count || 0) !== 1) {\n  return [{ json: { ok: false, statusCode: 404, error: 'Record not found (id and dedupe_key did not match)', kind: req.kind, id: req.id } }];\n}\n// The Drive file (google_drive_url) is intentionally NOT deleted here; it is returned\n// so nothing is lost. Delete it manually in Drive if needed.\nreturn [{ json: {\n  ok: true,\n  type: 'accounting_record',\n  kind: req.kind,\n  route: req.kind === 'expense' ? 'bank' : 'current',\n  id: Number(row.id),\n  invoice_number: row.invoice_number || null,\n  company_name: row.company_name || null,\n  database_deleted: true,\n  drive_deleted: false,\n  google_drive_url: row.google_drive_url || null,\n  audit_rows: Number(row.audit_rows || 0),\n} }];"
+      },
+      "id": "aafe13ce-f75c-4b1a-aa53-c2a684153358",
+      "name": "Build Delete Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1632,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.ok ? 200 : ($json.statusCode || 500) }}"
+        }
+      },
+      "id": "2ea6ca1d-f1b3-46d3-a7f7-806bb23064f7",
+      "name": "Respond Delete Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1872,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- v2: crm_audit_log comes from migration 002_phase3 (n8n \"DB Migrations v2\").\n-- No values from the request here. A missing schema_migrations table is a DB error = not ready.\nSELECT\n  to_regclass('public.crm_audit_log') IS NOT NULL AS tables_ready,\n  EXISTS (SELECT 1 FROM schema_migrations WHERE version = '002_phase3') AS migration_002_recorded;",
+        "options": {}
+      },
+      "id": "aaca71bd-f58f-485f-8b1d-460a36b6d803",
+      "name": "Check Schema 002",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// v2: delete only after migration 002_phase3 (crm_audit_log); otherwise answer the CRM with a clear 500.\nconst req = $('Prepare Accounting Delete').first().json;\nconst row = $input.first()?.json || {};\nconst dbError = row.error ? String(row.message || row.error.message || row.error.description || 'database error') : '';\nconst ready = !dbError && (row.tables_ready === true || row.tables_ready === 't') && (row.migration_002_recorded === true || row.migration_002_recorded === 't');\nif (!ready) {\n  return [{ json: { ok: false, statusCode: 500, error: 'Run DB Migrations v2 first (migration 002_phase3 is missing, so the audit log does not exist). Nothing was deleted.', details: dbError ? dbError.slice(0, 300) : null, kind: req.kind, id: req.id } }];\n}\nreturn [{ json: { ...req, ok: true } }];"
+      },
+      "id": "472e81cc-3e2e-4738-81f2-e9ab94084c08",
+      "name": "Schema Ready?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "86632b65-c9b9-42ea-bdf6-1a21d637e5a5",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8118b214-4b63-4576-8c06-6c7109e510e8",
+      "name": "Schema OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        -112
+      ]
+    }
+  ],
+  "connections": {
+    "CRM Accounting Delete Webhook": {
+      "main": [
+        [
+          {
+            "node": "Prepare Accounting Delete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Accounting Delete": {
+      "main": [
+        [
+          {
+            "node": "Request Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Valid?": {
+      "main": [
+        [
+          {
+            "node": "Check Schema 002",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Request Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Accounting Row": {
+      "main": [
+        [
+          {
+            "node": "Build Delete Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Delete Response": {
+      "main": [
+        [
+          {
+            "node": "Respond Delete Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Schema 002": {
+      "main": [
+        [
+          {
+            "node": "Schema Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schema Ready?": {
+      "main": [
+        [
+          {
+            "node": "Schema OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schema OK?": {
+      "main": [
+        [
+          {
+            "node": "Delete Accounting Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Request Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "tlq1t5NfS1VcowDT"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

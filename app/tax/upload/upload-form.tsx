@@ -222,6 +222,11 @@ export function UploadForm({
               ? 'flash'
               : 'login-error'
           }
+          role={
+            message.ok
+              ? 'status'
+              : 'alert'
+          }
           style={{
             marginBottom: 18,
           }}

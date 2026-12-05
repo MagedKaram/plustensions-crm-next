@@ -1,16 +1,33 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
+import { validatePaidDetails, type PaidDetails } from '@/lib/action-completion';
+import { dateTime } from '@/lib/format';
+import { useBulkRunning } from './components/invoices/BulkSelection';
+import { Dialog } from './components/invoices/Dialog';
+import { MarkPaidFields, defaultMarkPaidValues, type MarkPaidValues } from './components/invoices/MarkPaidFields';
+import { invoiceRequest, markSentMessage, postInvoiceAction, waitForPaid, type InvoiceActionName } from './components/invoices/action-client';
 
-function sleep(ms: number) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
+type Message = { text: string; tone: 'info' | 'warning' | 'error' } | null;
+type OpenDialog = 'paid' | 'delete' | 'mark_sent' | null;
 
+/**
+ * Per-invoice action buttons (list page and invoice detail page).
+ *
+ * - status 'pending': Resend / Snooze / Mark paid (needs canAct) and Delete (needs canDelete);
+ * - status 'sending' (outbox): Mark as sent (needs canResolveSending) and Delete (needs canDelete);
+ * - any other status (paid, failed, manual_review, ...): nothing.
+ * The server checks every permission again; these flags only hide buttons the role cannot use.
+ */
 export function InvoiceActions({
   invoiceNumber,
   status,
   noEmail = false,
   maxRemindersReached = false,
+  resendBlockedUntil = null,
+  canAct = true,
+  canDelete = true,
+  canResolveSending = false,
 }: {
   invoiceNumber: string;
   status?: string | null;
@@ -18,91 +35,104 @@ export function InvoiceActions({
   noEmail?: boolean;
   /** All automatic reminders were sent: Resend is hidden, the invoice is on the accountant list. */
   maxRemindersReached?: boolean;
+  /** ISO time until which Resend is blocked by the cooldown (RESEND_COOLDOWN_HOURS); null = allowed. */
+  resendBlockedUntil?: string | null;
+  /** Role may Resend / Snooze / Mark paid (permission invoices.act). Default true. */
+  canAct?: boolean;
+  /** Role may delete (permission invoices.delete). Default true. */
+  canDelete?: boolean;
+  /** Role may confirm a stuck 'sending' invoice as sent (permission invoices.resolve_sending). Default false. */
+  canResolveSending?: boolean;
 }) {
   const [loading, setLoading] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const isPaid = String(status || '').toLowerCase() === 'paid';
+  const [message, setMessage] = useState<Message>(null);
+  const [dialog, setDialog] = useState<OpenDialog>(null);
+  const [paidValues, setPaidValues] = useState<MarkPaidValues>(defaultMarkPaidValues);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const cooldownId = useId();
+  // A bulk run on the list page owns the rows it works on: no single actions meanwhile.
+  const bulkRunning = useBulkRunning();
 
-  if (isPaid) {
-    return null;
+  const normalized = String(status || '').toLowerCase();
+  const isPending = normalized === 'pending';
+  const isSending = normalized === 'sending';
+
+  const showActs = isPending && canAct;
+  const showResend = showActs && !noEmail && !maxRemindersReached;
+  const showDelete = (isPending || isSending) && canDelete;
+  const showMarkSent = isSending && canResolveSending;
+  if (!showActs && !showDelete && !showMarkSent) return null;
+
+  const blockedUntil = resendBlockedUntil ? new Date(resendBlockedUntil) : null;
+  const resendBlocked = Boolean(blockedUntil && !Number.isNaN(blockedUntil.getTime()));
+  const resendTitle = resendBlocked
+    ? `A reminder was sent recently. Resend is possible again from ${dateTime(blockedUntil)}.`
+    : undefined;
+
+  function reloadSoon(ms: number) {
+    window.setTimeout(() => window.location.reload(), ms);
   }
 
+  function closeDialog() {
+    setDialog(null);
+    setDialogError(null);
+  }
 
-  async function waitForPaidConfirmation(timeoutMs = 20000) {
-    const deadline = Date.now() + timeoutMs;
-
-    while (Date.now() < deadline) {
-      await sleep(1000);
-      const response = await fetch(
-        `/api/actions?invoice_number=${encodeURIComponent(invoiceNumber)}`,
-        { method: 'GET', credentials: 'include', cache: 'no-store' },
-      );
-
-      if (response.status === 401) {
-        window.location.assign('/login');
-        return false;
+  async function run(action: InvoiceActionName) {
+    let details: PaidDetails = {};
+    if (action === 'paid') {
+      const checked = validatePaidDetails(paidValues);
+      if (!checked.ok) {
+        setDialogError(checked.error);
+        return;
       }
-
-      if (!response.ok) continue;
-      const state = await response.json();
-      if (String(state.status || '').toLowerCase() === 'paid') return true;
+      details = checked.value;
     }
-
-    return false;
-  }
-
-  async function run(action: 'resend' | 'snooze' | 'paid') {
     setLoading(action);
     setMessage(null);
+    setDialogError(null);
     try {
-      const response = await fetch('/api/actions', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, invoice_number: invoiceNumber }),
-      });
-      // A proxy timeout returns an HTML page, not JSON.
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok && response.status !== 202) {
-        if (response.status === 401) {
-          window.location.assign('/login');
-          return;
-        }
-        if (!data.error && [502, 503, 504, 524].includes(response.status)) {
-          throw new Error('No answer in time. Refresh the page to see whether it went through before trying again.');
-        }
-        throw new Error(data.error || 'Action failed');
+      const outcome = await postInvoiceAction(action, invoiceNumber, details);
+      if (outcome.kind === 'unauthorized') {
+        window.location.assign('/login');
+        return;
       }
-
-      if (response.status === 202 && data.processing) {
-        setMessage(data.message || 'Action is still processing…');
-
+      if (outcome.kind === 'error') {
+        if (action === 'paid') setDialogError(outcome.message);
+        else setMessage({ text: outcome.message, tone: 'error' });
+        return;
+      }
+      setDialog(null);
+      if (outcome.kind === 'processing') {
+        setMessage({ text: outcome.message, tone: 'info' });
         if (action === 'paid') {
-          const paid = await waitForPaidConfirmation();
-          if (paid) {
-            setMessage('Marked paid');
-            window.setTimeout(() => window.location.reload(), 500);
+          const paid = await waitForPaid(invoiceNumber, details);
+          if (paid.kind === 'unauthorized') {
+            window.location.assign('/login');
+            return;
+          }
+          if (paid.kind === 'paid') {
+            if (paid.warning) {
+              // No automatic reload: the warning must stay readable.
+              setMessage({ text: paid.warning, tone: 'warning' });
+              return;
+            }
+            setMessage({ text: 'Marked paid', tone: 'info' });
+            reloadSoon(500);
             return;
           }
         }
-
-        setMessage('Still processing. Refreshing…');
-        window.setTimeout(() => window.location.reload(), 2500);
+        setMessage({ text: 'Still processing. Refreshing…', tone: 'info' });
+        reloadSoon(2500);
         return;
       }
-
-      const successMessage = data.already_paid
-        ? data.message || 'Already paid in Mollie. Marked paid.'
-        : action === 'paid'
-          ? 'Marked paid'
-          : action === 'snooze'
-            ? 'Snoozed for 7 days'
-            : 'Reminder sent';
-      setMessage(successMessage);
-      window.setTimeout(() => window.location.reload(), data.already_paid ? 2500 : 700);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Failed');
+      if (outcome.warning) {
+        // Done, but the paid date / method were not kept: no automatic reload, so the warning stays readable.
+        setMessage({ text: outcome.warning, tone: 'warning' });
+        return;
+      }
+      setMessage({ text: outcome.message, tone: 'info' });
+      reloadSoon(outcome.alreadyPaid ? 2500 : 700);
     } finally {
       setLoading(null);
     }
@@ -111,70 +141,208 @@ export function InvoiceActions({
   async function deleteInvoice() {
     setLoading('delete');
     setMessage(null);
+    setDialogError(null);
     try {
-      const response = await fetch(`/api/invoices/${encodeURIComponent(invoiceNumber)}`, {
-        method: 'DELETE',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirm: invoiceNumber }),
-      });
-      // A proxy timeout returns an HTML page, not JSON.
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        if (response.status === 401) {
+      const result = await invoiceRequest(
+        'DELETE',
+        invoiceNumber,
+        { confirm: invoiceNumber },
+        'No answer in time. Refresh the page to see whether it was deleted.',
+      );
+      if (!result.ok) {
+        if (result.unauthorized) {
           window.location.assign('/login');
           return;
         }
-        if (!data.error && [502, 503, 504, 524].includes(response.status)) {
-          throw new Error('No answer in time. Refresh the page to see whether it was deleted.');
-        }
-        throw new Error(data.error || 'Delete failed');
+        setDialogError(result.message);
+        return;
       }
-      const driveStatus = data.result?.driveStatus;
-      setMessage(
-        driveStatus === 'missing' || driveStatus === 'skipped_no_drive_file'
-          ? 'Deleted. No Drive file was linked.'
-          : 'Deleted',
-      );
-      window.setTimeout(() => window.location.reload(), 700);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Delete failed');
+      const driveStatus = (result.data.result as { driveStatus?: unknown } | undefined)?.driveStatus;
+      setDialog(null);
+      setMessage({
+        text: driveStatus === 'missing' || driveStatus === 'skipped_no_drive_file' ? 'Deleted. No Drive file was linked.' : 'Deleted',
+        tone: 'info',
+      });
+      reloadSoon(700);
     } finally {
       setLoading(null);
-      setConfirmDelete(false);
     }
   }
+
+  async function markSent() {
+    setLoading('mark_sent');
+    setMessage(null);
+    setDialogError(null);
+    try {
+      const result = await invoiceRequest(
+        'PATCH',
+        invoiceNumber,
+        { action: 'mark_sent' },
+        'No answer in time. Refresh the page to see whether it was changed.',
+      );
+      if (!result.ok) {
+        if (result.unauthorized) {
+          window.location.assign('/login');
+          return;
+        }
+        setDialogError(result.message);
+        return;
+      }
+      setDialog(null);
+      setMessage({ text: markSentMessage(result.data.status), tone: 'info' });
+      reloadSoon(700);
+    } finally {
+      setLoading(null);
+    }
+  }
+
+  const busy = Boolean(loading);
+  // Row triggers are also locked while a bulk run is active (dialogs keep using busy only).
+  const locked = busy || bulkRunning;
+  const lockedTitle = bulkRunning ? 'Wait until the bulk action has finished.' : undefined;
 
   return (
     <div>
       <div className="actions invoice-actions">
-        {noEmail || maxRemindersReached ? null : (
-          <button className="btn small action-resend" disabled={!!loading} onClick={() => run('resend')}>
+        {showResend ? (
+          <button
+            type="button"
+            className="btn small action-resend"
+            disabled={locked || resendBlocked}
+            title={lockedTitle ?? resendTitle}
+            aria-label={`Resend invoice ${invoiceNumber}`}
+            aria-describedby={resendBlocked ? cooldownId : undefined}
+            onClick={() => run('resend')}
+          >
             {loading === 'resend' ? 'Sending…' : 'Resend'}
           </button>
-        )}
-        <button className="btn small ghost action-snooze" disabled={!!loading} onClick={() => run('snooze')}>Snooze</button>
-        <button className="btn small success action-paid" disabled={!!loading} onClick={() => run('paid')}>Mark paid</button>
-        <button className="btn small danger action-delete" disabled={!!loading} onClick={() => setConfirmDelete(true)}>Delete</button>
+        ) : null}
+        {showActs ? (
+          <>
+            <button
+              type="button"
+              className="btn small ghost action-snooze"
+              disabled={locked}
+              title={lockedTitle}
+              aria-label={`Snooze invoice ${invoiceNumber} for 7 days`}
+              onClick={() => run('snooze')}
+            >
+              {loading === 'snooze' ? 'Snoozing…' : 'Snooze'}
+            </button>
+            <button
+              type="button"
+              className="btn small success action-paid"
+              disabled={locked}
+              title={lockedTitle}
+              aria-label={`Mark invoice ${invoiceNumber} as paid`}
+              onClick={() => {
+                setPaidValues(defaultMarkPaidValues());
+                setDialogError(null);
+                setDialog('paid');
+              }}
+            >
+              Mark paid
+            </button>
+          </>
+        ) : null}
+        {showMarkSent ? (
+          <button
+            type="button"
+            className="btn small action-resend"
+            disabled={locked}
+            title={lockedTitle}
+            aria-label={`Mark invoice ${invoiceNumber} as sent`}
+            onClick={() => {
+              setDialogError(null);
+              setDialog('mark_sent');
+            }}
+          >
+            Mark as sent
+          </button>
+        ) : null}
+        {showDelete ? (
+          <button
+            type="button"
+            className="btn small danger action-delete"
+            disabled={locked}
+            title={lockedTitle}
+            aria-label={`Delete invoice ${invoiceNumber}`}
+            onClick={() => {
+              setDialogError(null);
+              setDialog('delete');
+            }}
+          >
+            Delete
+          </button>
+        ) : null}
       </div>
-      {message ? <span className="sub">{message}</span> : null}
+      {resendBlocked && showResend ? (
+        <span className="sub" id={cooldownId}>Resend from {dateTime(blockedUntil)}</span>
+      ) : null}
+      <span className="sub" role="status" aria-live="polite">
+        {message?.tone === 'info' ? message.text : null}
+      </span>
+      {message?.tone === 'error' ? (
+        <span className="sub" role="alert">{message.text}</span>
+      ) : null}
+      {message?.tone === 'warning' ? (
+        <span className="sub" role="alert">
+          <span className="badge pending">Warning</span> {message.text}{' '}
+          <button type="button" className="btn small ghost" onClick={() => window.location.reload()}>Reload</button>
+        </span>
+      ) : null}
 
-      {confirmDelete ? (
-        <div className="modal-backdrop" role="presentation">
-          <div className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby={`delete-${invoiceNumber}`}>
-            <h3 id={`delete-${invoiceNumber}`}>Delete invoice #{invoiceNumber}?</h3>
-            <p>
-              This will remove the invoice from the CRM database and delete the linked PDF from Google Drive.
-              This action cannot be undone.
-            </p>
+      {dialog === 'paid' ? (
+        <Dialog title={`Mark invoice #${invoiceNumber} as paid`} onClose={closeDialog} busy={busy}>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void run('paid');
+            }}
+          >
+            <MarkPaidFields values={paidValues} onChange={setPaidValues} disabled={busy} />
+            {dialogError ? <p className="danger-note" role="alert">{dialogError}</p> : null}
             <div className="modal-actions">
-              <button className="btn ghost" disabled={!!loading} onClick={() => setConfirmDelete(false)}>Cancel</button>
-              <button className="btn danger" disabled={!!loading} onClick={deleteInvoice}>
-                {loading === 'delete' ? 'Deleting…' : 'Yes, delete'}
+              <button type="button" className="btn ghost" disabled={busy} onClick={closeDialog}>Cancel</button>
+              <button type="submit" className="btn success" disabled={busy}>
+                {loading === 'paid' ? 'Saving…' : 'Mark paid'}
               </button>
             </div>
+          </form>
+        </Dialog>
+      ) : null}
+
+      {dialog === 'delete' ? (
+        <Dialog title={`Delete invoice #${invoiceNumber}?`} onClose={closeDialog} busy={busy}>
+          <p>
+            This will remove the invoice from the CRM database and delete the linked PDF from Google Drive.
+            This action cannot be undone.
+          </p>
+          {dialogError ? <p className="danger-note" role="alert">{dialogError}</p> : null}
+          <div className="modal-actions">
+            <button type="button" className="btn ghost" disabled={busy} onClick={closeDialog}>Cancel</button>
+            <button type="button" className="btn danger" disabled={busy} onClick={deleteInvoice}>
+              {loading === 'delete' ? 'Deleting…' : 'Yes, delete'}
+            </button>
           </div>
-        </div>
+        </Dialog>
+      ) : null}
+
+      {dialog === 'mark_sent' ? (
+        <Dialog title={`Mark invoice #${invoiceNumber} as sent?`} onClose={closeDialog} busy={busy}>
+          <p>
+            Only do this after checking the sent mailbox: the invoice e-mail did reach the customer.
+            The invoice becomes pending and the normal reminders take over (a paid-upfront or already
+            paid invoice stays paid).
+          </p>
+          {dialogError ? <p className="danger-note" role="alert">{dialogError}</p> : null}
+          <div className="modal-actions">
+            <button type="button" className="btn ghost" disabled={busy} onClick={closeDialog}>Cancel</button>
+            <button type="button" className="btn" disabled={busy} onClick={markSent}>
+              {loading === 'mark_sent' ? 'Saving…' : 'Mark as sent'}
+            </button>
+          </div>
+        </Dialog>
       ) : null}
     </div>
   );

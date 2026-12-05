@@ -1,75 +1,54 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { SESSION_COOKIE, safeNextPath, verifySessionToken } from '@/lib/session';
+import { isCrossSite } from '@/lib/origin';
+import { decideAccess } from '@/lib/permissions';
+import { getPublicUrl } from '@/lib/public-url';
+import { SESSION_COOKIE, safeNextPath, sessionRole, verifySessionToken } from '@/lib/session';
+
+// Edge runtime: no database here. The middleware checks the signed token (and the role inside it);
+// whether a named user is still active is checked by getCurrentUser() in lib/session-server.ts, which
+// every server action and mutating route handler calls through requirePermission().
+
+const LOGIN_MAX_BODY_BYTES = 16 * 1024;
 
 const PUBLIC = ['/login', '/api/login', '/api/logout', '/api/health'];
-const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-
-function firstHeaderValue(value: string | null) {
-  return value?.split(',')[0]?.trim().toLowerCase() || '';
-}
-
-/** Hosts this CRM is reached on: the configured public URL, the forwarded host from the proxy, and Host. */
-function allowedHosts(request: NextRequest): Set<string> {
-  const hosts = new Set<string>();
-  const configured = process.env.CRM_PUBLIC_URL?.trim();
-  if (configured) {
-    try {
-      hosts.add(new URL(configured).host.toLowerCase());
-    } catch {
-      // Ignore a malformed CRM_PUBLIC_URL; the headers below still apply.
-    }
-  }
-  const forwarded = firstHeaderValue(request.headers.get('x-forwarded-host'));
-  if (forwarded) hosts.add(forwarded);
-  const host = (request.headers.get('host') || '').trim().toLowerCase();
-  if (host) hosts.add(host);
-  return hosts;
-}
-
-/**
- * Cross-site request check for every request that can change data (anything but GET/HEAD/OPTIONS),
- * including the login and logout endpoints. Browsers send Origin on such requests; it must name this
- * site. Without Origin, Sec-Fetch-Site must not say "cross-site". A request with neither header does
- * not come from a browser, so it cannot be a CSRF attempt (it still needs a valid session below).
- */
-function isCrossSite(request: NextRequest): boolean {
-  if (SAFE_METHODS.has(request.method)) return false;
-  const origin = request.headers.get('origin');
-  if (origin !== null) {
-    if (origin === 'null') return true;
-    try {
-      return !allowedHosts(request).has(new URL(origin).host.toLowerCase());
-    } catch {
-      return true;
-    }
-  }
-  const fetchSite = request.headers.get('sec-fetch-site');
-  return fetchSite === 'cross-site';
-}
 
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
 
-  if (isCrossSite(request)) {
+  if (isCrossSite(request.method, request.headers)) {
     return NextResponse.json({ error: 'Cross-site request blocked.' }, { status: 403 });
+  }
+
+  // The login body is tiny. Refuse a large one here, before Next buffers it for the route
+  // (middlewareClientMaxBodySize is 51 MB for the upload route); the route caps the stream as well.
+  if (path === '/api/login' && Number(request.headers.get('content-length') || 0) > LOGIN_MAX_BODY_BYTES) {
+    return NextResponse.json({ error: 'Request is too large.' }, { status: 413 });
   }
 
   if (PUBLIC.some((p) => path === p || path.startsWith(p + '/'))) {
     return NextResponse.next();
   }
 
-  if (await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value)) {
-    return NextResponse.next();
+  const session = await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value);
+  if (!session) {
+    if (path.startsWith('/api')) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    const loginUrl = new URL('/login', request.url);
+    const next = safeNextPath(`${path}${request.nextUrl.search}`);
+    if (next !== '/') loginUrl.searchParams.set('next', next);
+    return NextResponse.redirect(loginUrl);
   }
 
-  if (path.startsWith('/api')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const isServerAction = request.method === 'POST' && request.headers.has('next-action');
+  const decision = decideAccess(request.method, path, sessionRole(session), isServerAction);
+  if (decision.allow) return NextResponse.next();
 
-  const loginUrl = new URL('/login', request.url);
-  const next = safeNextPath(`${path}${request.nextUrl.search}`);
-  if (next !== '/') loginUrl.searchParams.set('next', next);
-  return NextResponse.redirect(loginUrl);
+  // '/' itself is open to every role; the check only guards against a redirect loop.
+  if (decision.respond === 'json' || path === '/') {
+    return NextResponse.json({ error: 'You do not have permission to do this.' }, { status: 403 });
+  }
+  return NextResponse.redirect(getPublicUrl(request, '/?denied=1'));
 }
 
 export const config = {
