@@ -10,6 +10,8 @@ import {
   type TaxInvoice,
 } from '@/lib/tax';
 
+import { publicErrorMessage } from '@/lib/errors';
+
 import {
   deleteGoodsInvoiceAction,
 } from './actions';
@@ -59,19 +61,39 @@ export default async function TaxInvoicesPage({
       to,
     });
   } catch (e) {
-    error =
-      e instanceof Error
-        ? e.message
-        : 'Unknown database error';
+    error = publicErrorMessage(
+      e,
+      'Could not load data from the database',
+      'page /tax/invoices',
+    );
   }
+
+  // Export what the list shows (same filters, no 1000-row cap). IBANs are masked unless iban=full.
+  const exportParams = new URLSearchParams();
+  if (q) exportParams.set('q', q);
+  if (status) exportParams.set('status', status);
+  if (from) exportParams.set('from', from);
+  if (to) exportParams.set('to', to);
+  const exportQuery = exportParams.toString();
+  const exportHref = `/api/tax/export${exportQuery ? `?${exportQuery}` : ''}`;
+  exportParams.set('iban', 'full');
+  const exportFullIbanHref = `/api/tax/export?${exportParams.toString()}`;
 
   const actions = (
     <>
       <a
         className="btn ghost"
-        href="/api/tax/export"
+        href={exportHref}
       >
         Export CSV
+      </a>
+
+      <a
+        className="btn ghost"
+        href={exportFullIbanHref}
+        title="Same export with full IBANs instead of masked ones"
+      >
+        Export with full IBAN
       </a>
 
       <Link

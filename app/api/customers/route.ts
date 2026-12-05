@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCustomers } from '@/lib/customers';
+import { publicErrorMessage, publicErrorStatus } from '@/lib/errors';
 
 export async function GET(request: NextRequest) {
   try {
@@ -8,6 +9,9 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ customers: rows });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : 'Unknown error' }, { status: 500 });
+    return NextResponse.json(
+      { error: publicErrorMessage(error, 'Could not load customers', 'api/customers') },
+      { status: publicErrorStatus(error) },
+    );
   }
 }

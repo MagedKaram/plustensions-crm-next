@@ -15,6 +15,10 @@ import {
 } from '@/lib/tax';
 
 import {
+  publicErrorMessage,
+} from '@/lib/errors';
+
+import {
   saveTaxInvoice,
   deleteTaxInvoiceAction,
 } from './actions';
@@ -74,10 +78,11 @@ export default async function TaxInvoiceDetail({
         numericId,
       );
   } catch (e) {
-    error =
-      e instanceof Error
-        ? e.message
-        : 'Unknown database error';
+    error = publicErrorMessage(
+      e,
+      'Could not load data from the database',
+      `page /tax/invoices/${id}`,
+    );
   }
 
   if (error) {

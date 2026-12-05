@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
+import { publicErrorMessage, publicErrorStatus } from '@/lib/errors';
 import { invoiceNumberSortExpression, invoiceOptionalColumns } from '@/lib/schema';
 import type { Invoice } from '@/lib/types';
 
@@ -64,6 +65,9 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ invoices: rows });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : 'Unknown error' }, { status: 500 });
+    return NextResponse.json(
+      { error: publicErrorMessage(error, 'Could not load invoices', 'api/invoices') },
+      { status: publicErrorStatus(error) },
+    );
   }
 }

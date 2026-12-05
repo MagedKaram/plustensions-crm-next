@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { Shell } from '../components/Shell';
 import { getAccountantFollowUps, handoffFilterValue, type AccountantFollowUp } from '@/lib/accountant';
+import { publicErrorMessage } from '@/lib/errors';
 import { CRM_TIME_ZONE } from '@/lib/schema';
 import type { DbTimestamp } from '@/lib/types';
 import { HandoffButton } from './HandoffButton';
@@ -45,7 +46,7 @@ export default async function AccountantPage({ searchParams }: { searchParams: S
     max = result.max;
     canTrackHandoff = result.canTrackHandoff;
   } catch (caught) {
-    error = caught instanceof Error ? caught.message : 'Unknown database error';
+    error = publicErrorMessage(caught, 'Could not load data from the database', 'page /accountant');
   }
 
   const open = rows.filter((r) => !r.accountant_handoff_at);

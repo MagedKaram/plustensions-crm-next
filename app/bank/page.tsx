@@ -16,6 +16,10 @@ import {
 } from '@/lib/bank';
 
 import {
+  publicErrorMessage,
+} from '@/lib/errors';
+
+import {
   deleteExpenseInvoiceAction,
 } from './actions';
 
@@ -84,9 +88,11 @@ export default async function BankInvoicesPage({
       });
   } catch (e) {
     error =
-      e instanceof Error
-        ? e.message
-        : 'Unknown database error';
+      publicErrorMessage(
+        e,
+        'Could not load data from the database',
+        'page /bank',
+      );
   }
 
   return (

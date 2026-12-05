@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
+import { publicErrorMessage, publicErrorStatus } from '@/lib/errors';
 import { recordInvoiceEvent } from '@/lib/events';
 import { callDeleteInvoice } from '@/lib/n8n';
 
@@ -67,8 +68,12 @@ export async function DELETE(request: NextRequest, context: DeleteContext) {
       result,
     });
   } catch (error) {
+    // The audit row keeps the full text (server-side); the browser only gets crafted text or a reference id.
     const message = error instanceof Error ? error.message : 'Delete failed';
     if (invoiceForAudit) await recordInvoiceEvent(invoiceForAudit, 'delete_failed', { error: message.slice(0, 500) });
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: publicErrorMessage(error, 'Delete failed', `api/invoices delete ${invoiceForAudit}`.trim()) },
+      { status: publicErrorStatus(error) },
+    );
   }
 }

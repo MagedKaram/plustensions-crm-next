@@ -8,6 +8,10 @@ import {
   deleteInvoiceEverywhere,
 } from './delete-everywhere';
 
+import {
+  UserFacingError,
+} from './errors';
+
 declare global {
   // eslint-disable-next-line no-var
   var __crmTaxPool:
@@ -25,8 +29,9 @@ function getTaxPool() {
     process.env.DATABASE_URL;
 
   if (!connectionString) {
-    throw new Error(
+    throw new UserFacingError(
       'TAX_DATABASE_URL or DATABASE_URL is required',
+      500,
     );
   }
 
@@ -642,7 +647,7 @@ export async function deleteTaxInvoice(
     [id],
   );
   if (!rows[0]) {
-    throw new Error('Goods invoice not found');
+    throw new UserFacingError('Goods invoice not found', 404);
   }
   return deleteInvoiceEverywhere(
     id,
@@ -674,8 +679,50 @@ export const EXPORT_COLUMNS = [
   'notes',
 ];
 
-export async function getTaxExportRows() {
-  return taxQuery<TaxInvoice>(`
+// Same filters as the Goods Invoices list (getTaxInvoices), without its 1000-row cap.
+// Every filter is optional; with none the export is the full table, as before.
+export async function getTaxExportRows(
+  filters: {
+    q?: string;
+    status?: string;
+    from?: string;
+    to?: string;
+  } = {},
+) {
+  const where: string[] = [];
+  const params: unknown[] = [];
+
+  if (filters.q) {
+    params.push(`%${filters.q}%`);
+    const i = `$${params.length}`;
+    where.push(`
+      (
+        company_name ILIKE ${i}
+        OR invoice_number ILIKE ${i}
+        OR vat_number ILIKE ${i}
+        OR processed_file_name ILIKE ${i}
+        OR source_file_name ILIKE ${i}
+      )
+    `);
+  }
+
+  if (filters.status) {
+    params.push(filters.status);
+    where.push(`status = $${params.length}`);
+  }
+
+  if (filters.from) {
+    params.push(filters.from);
+    where.push(`invoice_date >= $${params.length}`);
+  }
+
+  if (filters.to) {
+    params.push(filters.to);
+    where.push(`invoice_date <= $${params.length}`);
+  }
+
+  return taxQuery<TaxInvoice>(
+    `
     SELECT
       ${EXPORT_COLUMNS.join(
         ', ',
@@ -683,8 +730,12 @@ export async function getTaxExportRows() {
 
     FROM ${TAX_TABLE}
 
+    ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+
     ORDER BY
       invoice_date DESC NULLS LAST,
       created_at DESC
-  `);
+    `,
+    params,
+  );
 }

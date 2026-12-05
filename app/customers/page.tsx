@@ -1,5 +1,6 @@
 import { Shell } from '../components/Shell';
 import { getCustomers } from '@/lib/customers';
+import { publicErrorMessage } from '@/lib/errors';
 import type { Customer } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -15,7 +16,7 @@ export default async function CustomersPage() {
   try {
     customers = await getCustomers();
   } catch (caught) {
-    error = caught instanceof Error ? caught.message : 'Unknown database error';
+    error = publicErrorMessage(caught, 'Could not load data from the database', 'page /customers');
   }
 
   return (

@@ -16,7 +16,8 @@ export function HandoffButton({ invoiceNumber, handedOver }: { invoiceNumber: st
           setError(null);
           startTransition(async () => {
             try {
-              await setHandoffAction(invoiceNumber, !handedOver);
+              const result = await setHandoffAction(invoiceNumber, !handedOver);
+              if (!result.ok) setError(result.error);
             } catch (caught) {
               setError(caught instanceof Error ? caught.message : 'Failed');
             }

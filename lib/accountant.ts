@@ -1,4 +1,5 @@
 import { query } from './db';
+import { UserFacingError } from './errors';
 import {
   daysOverdueExpression,
   effectiveDueDateExpression,
@@ -86,7 +87,10 @@ export async function getAccountantFollowUps(filter: HandoffFilter = 'all') {
 export async function setAccountantHandoff(invoiceNumber: string, handedOver: boolean) {
   const columns = await invoiceOptionalColumns();
   if (!columns.accountantHandoffAt) {
-    throw new Error('Run the n8n "DB Migrations v1" workflow first (column accountant_handoff_at is missing).');
+    throw new UserFacingError(
+      'Run the n8n "DB Migrations v1" workflow first (column accountant_handoff_at is missing).',
+      500,
+    );
   }
   const rows = await query<{ invoice_number: string }>(
     `UPDATE invoices

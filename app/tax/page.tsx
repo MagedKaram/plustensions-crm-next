@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { Shell } from '../components/Shell';
 import { getTaxStats, getTaxSuppliers, getTaxMonths, getTaxStatuses, money } from '@/lib/tax';
+import { publicErrorMessage } from '@/lib/errors';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,7 +24,7 @@ export default async function TaxOverview() {
       getTaxStatuses(),
     ]);
   } catch (e) {
-    error = e instanceof Error ? e.message : 'Unknown database error';
+    error = publicErrorMessage(e, 'Could not load data from the database', 'page /tax');
   }
 
   const maxSupplier = Math.max(...suppliers.map((s) => Number(s.total || 0)), 1);
@@ -31,7 +32,8 @@ export default async function TaxOverview() {
 
   const actions = (
     <>
-      <a className="btn ghost" href="/api/tax/export">Export CSV</a>
+      <a className="btn ghost" href="/api/tax/export" title="IBANs are masked">Export CSV</a>
+      <a className="btn ghost" href="/api/tax/export?iban=full" title="Same export with full IBANs">Export with full IBAN</a>
       <Link className="btn" href="/tax/upload">Upload invoice</Link>
     </>
   );

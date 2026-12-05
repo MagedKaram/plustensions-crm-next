@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { InvoiceActions } from './actions';
 import { Shell } from './components/Shell';
 import { query } from '@/lib/db';
+import { publicErrorMessage } from '@/lib/errors';
 import {
   CRM_TIME_ZONE,
   daysOverdueExpression,
@@ -277,7 +278,7 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
     monthlyStats = monthlyStatsResult;
     customers = customerResult;
   } catch (error) {
-    loadError = error instanceof Error ? error.message : 'Unknown database error';
+    loadError = publicErrorMessage(error, 'Could not load data from the database', 'page /');
   }
 
   const pageCount = Math.max(1, Math.ceil(totalInvoices / pageSize));

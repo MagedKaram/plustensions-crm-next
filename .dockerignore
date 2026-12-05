@@ -1,0 +1,25 @@
+# Build output and dependencies are recreated inside the image.
+node_modules
+.next
+npm-debug.log*
+tsconfig.tsbuildinfo
+*.tsbuildinfo
+
+# Git and local-only files
+.git
+.gitignore
+.local-archive
+.claude
+
+# Secrets: never send real env files to the build context (the example is fine).
+.env
+.env.*
+!.env.example
+
+# Not needed by the app build
+docs
+n8n json
+db
+Dockerfile
+.dockerignore
+*.md
