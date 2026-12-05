@@ -1,3 +1,5 @@
+import { UserFacingError } from './errors';
+
 const webhookPath = '/webhook/invoice-reminder-action';
 
 export type ReminderAction = 'resend' | 'snooze' | 'paid';
@@ -56,15 +58,15 @@ export async function callReminderAction(
   const secret = process.env.REMINDER_WEBHOOK_SECRET?.trim();
 
   if (!baseUrl || !secret) {
-    throw new Error('N8N_BASE_URL and REMINDER_WEBHOOK_SECRET are required');
+    throw new UserFacingError('N8N_BASE_URL and REMINDER_WEBHOOK_SECRET are required', 500);
   }
 
   if (secret.length < 16) {
-    throw new Error('REMINDER_WEBHOOK_SECRET must be at least 16 characters');
+    throw new UserFacingError('REMINDER_WEBHOOK_SECRET must be at least 16 characters', 500);
   }
 
   if (!actionToken) {
-    throw new Error('Reminder action token is required');
+    throw new UserFacingError('Reminder action token is required', 500);
   }
 
   let response: Response;
@@ -98,17 +100,23 @@ export async function callReminderAction(
   if (!response.ok) {
     const result = parseReminderResult(text);
     if (result?.message) {
-      throw new Error(`n8n rejected the action: ${result.message}${result.reason ? ` (${result.reason})` : ''}`);
+      // The Reminder workflow's own result text ({ok, outcome, message, reason}): written for the operator.
+      throw new UserFacingError(
+        `n8n rejected the action: ${result.message}${result.reason ? ` (${result.reason})` : ''}`,
+        500,
+      );
     }
     if (GATEWAY_STATUSES.has(response.status)) {
       // Do not report a failure the user would "fix" by pressing Resend again: watch the row.
       return { ok: true, response: null, result: null, timedOut: true };
     }
     if (response.status >= 500) {
-      throw new Error(
+      throw new UserFacingError(
         `The n8n reminder workflow failed (HTTP ${response.status}). Check Telegram for the error alert before retrying.`,
+        500,
       );
     }
+    // Raw n8n body (for example "webhook not registered"): logged on the server, not shown.
     throw new Error(`n8n action failed: ${response.status} ${text.slice(0, 300)}`);
   }
 
@@ -136,7 +144,10 @@ export async function callDeleteInvoice(invoiceNumber: string) {
   const url = customerDeleteUrl();
 
   if (!url || !token) {
-    throw new Error('N8N_CUSTOMER_DELETE_WEBHOOK_URL (or N8N_BASE_URL) plus N8N_WEBHOOK_TOKEN are required');
+    throw new UserFacingError(
+      'N8N_CUSTOMER_DELETE_WEBHOOK_URL (or N8N_BASE_URL) plus N8N_WEBHOOK_TOKEN are required',
+      500,
+    );
   }
 
   const response = await fetch(url, {
@@ -163,8 +174,12 @@ export async function callDeleteInvoice(invoiceNumber: string) {
   }
 
   if (!response.ok) {
-    const detail = typeof data === 'object' && data && 'error' in data ? String(data.error) : text;
-    throw new Error(`n8n delete failed: ${response.status} ${detail.slice(0, 300)}`);
+    // The Delete workflow answers {ok: false, error} with text written for the operator
+    // (for example "Paid invoices cannot be deleted."). Anything else is a raw n8n/proxy body.
+    if (typeof data === 'object' && data && 'error' in data && typeof data.error === 'string' && data.error) {
+      throw new UserFacingError(`n8n delete failed: ${response.status} ${data.error.slice(0, 300)}`, 500);
+    }
+    throw new Error(`n8n delete failed: ${response.status} ${text.slice(0, 300)}`);
   }
 
   return data || { ok: true };

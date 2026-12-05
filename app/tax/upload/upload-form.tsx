@@ -5,11 +5,21 @@ import {
   useState,
 } from 'react';
 
+import {
+  UPLOAD_ACCEPT,
+  UPLOAD_TYPES_LABEL,
+  declaredUploadKind,
+} from '@/lib/tax-upload';
+
 type InvoiceRoute =
   | 'current'
   | 'bank';
 
-export function UploadForm() {
+export function UploadForm({
+  maxMb,
+}: {
+  maxMb: number;
+}) {
   const [
     loading,
     setLoading,
@@ -21,6 +31,7 @@ export function UploadForm() {
   ] = useState<{
     ok: boolean;
     text: string;
+    processingId?: string;
   } | null>(null);
 
   const [
@@ -89,6 +100,33 @@ export function UploadForm() {
       return;
     }
 
+    // Same limits as the server, which still checks size, type and content itself.
+    if (
+      file.size >
+      maxMb * 1024 * 1024
+    ) {
+      setMessage({
+        ok: false,
+        text: `The file is larger than ${maxMb} MB. Upload a smaller scan or compress the PDF.`,
+      });
+
+      return;
+    }
+
+    if (
+      !declaredUploadKind(
+        file.type,
+        file.name,
+      )
+    ) {
+      setMessage({
+        ok: false,
+        text: `Only ${UPLOAD_TYPES_LABEL} files can be uploaded.`,
+      });
+
+      return;
+    }
+
     if (!route) {
       setMessage({
         ok: false,
@@ -106,6 +144,10 @@ export function UploadForm() {
     setLoading(true);
     setMessage(null);
 
+    let processingId:
+      | string
+      | undefined;
+
     try {
       const res =
         await fetch(
@@ -118,13 +160,22 @@ export function UploadForm() {
           },
         );
 
-      const json =
-        await res.json();
+      // A proxy in front of the app can answer with HTML (for example on 413), so do not assume JSON.
+      const json: {
+        error?: string;
+        processing_id?: string;
+      } =
+        await res
+          .json()
+          .catch(() => ({}));
+
+      processingId =
+        json.processing_id;
 
       if (!res.ok) {
         throw new Error(
           json.error ||
-            'Upload failed',
+            `Upload failed (HTTP ${res.status})`,
         );
       }
 
@@ -136,6 +187,7 @@ export function UploadForm() {
       setMessage({
         ok: true,
         text: `${typeName} sent to the processing workflow successfully.`,
+        processingId,
       });
 
       form.reset();
@@ -151,6 +203,8 @@ export function UploadForm() {
           err instanceof Error
             ? err.message
             : 'Upload failed',
+
+        processingId,
       });
     } finally {
       setLoading(false);
@@ -173,6 +227,19 @@ export function UploadForm() {
           }}
         >
           {message.text}
+
+          {message.processingId ? (
+            <div
+              className="mono"
+              style={{
+                marginTop: 6,
+                fontSize: 12.5,
+              }}
+            >
+              Processing id:{' '}
+              {message.processingId}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -351,7 +418,8 @@ export function UploadForm() {
           </div>
         ) : (
           <div className="muted">
-            Accepted: PDF, PNG, JPG
+            Accepted: {UPLOAD_TYPES_LABEL}, up
+            to {maxMb} MB
           </div>
         )}
 
@@ -359,7 +427,7 @@ export function UploadForm() {
           id="invoice-file"
           type="file"
           name="invoice"
-          accept=".pdf,image/png,image/jpeg"
+          accept={UPLOAD_ACCEPT}
           required
           onChange={(e) => {
             const file =

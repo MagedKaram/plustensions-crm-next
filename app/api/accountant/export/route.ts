@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAccountantFollowUps, handoffFilterValue } from '@/lib/accountant';
 import { CRM_TIME_ZONE } from '@/lib/schema';
 import type { DbTimestamp } from '@/lib/types';
+import { publicErrorMessage, publicErrorStatus } from '@/lib/errors';
 
 export const runtime = 'nodejs';
 
@@ -18,10 +19,11 @@ function cell(value: unknown) {
 
 // Phone numbers (+31612345678 / 0612345678) and numeric customer codes as text formulas
 // (="0612345678"): Excel then keeps the leading 0 and shows no apostrophe. Only digits and a
-// leading + pass this check, so nothing here can be turned into a real formula.
+// leading + pass this check (ASCII 0-9 only), so nothing here can be turned into a real formula;
+// any other value goes through cell() and its formula guard.
 function textCell(value: unknown) {
   const s = String(value ?? '').trim().replace(/[\s\-().]/g, '');
-  return /^\+?\d{1,20}$/.test(s) ? `"=""${s}"""` : cell(value);
+  return /^\+?[0-9]{1,20}$/.test(s) ? `"=""${s}"""` : cell(value);
 }
 
 const dateFormat = new Intl.DateTimeFormat('nl-NL', { timeZone: CRM_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -62,11 +64,14 @@ export async function GET(request: NextRequest) {
     return new NextResponse('﻿' + lines.join('\r\n'), {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename=accountant_follow_up_${today}.csv`,
+        'Content-Disposition': `attachment; filename="accountant_follow_up_${today.replace(/[^0-9-]/g, '')}.csv"`,
         'Cache-Control': 'no-store',
       },
     });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Export failed' }, { status: 500 });
+    return NextResponse.json(
+      { error: publicErrorMessage(err, 'Export failed', 'accountant-export') },
+      { status: publicErrorStatus(err), headers: { 'Cache-Control': 'no-store' } },
+    );
   }
 }

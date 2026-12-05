@@ -1,5 +1,6 @@
 import { Shell } from '../../components/Shell';
 import { UploadForm } from './upload-form';
+import { uploadMaxMb } from '@/lib/tax-upload';
 
 export const dynamic = 'force-dynamic';
 
@@ -7,6 +8,8 @@ export default function TaxUploadPage() {
   const configured = Boolean(
     process.env.N8N_UPLOAD_WEBHOOK_URL,
   );
+
+  const maxMb = uploadMaxMb();
 
   return (
     <Shell
@@ -41,7 +44,7 @@ export default function TaxUploadPage() {
             </span>
           </div>
 
-          <UploadForm />
+          <UploadForm maxMb={maxMb} />
         </div>
 
         <div className="panel">
@@ -78,7 +81,8 @@ export default function TaxUploadPage() {
               </div>
 
               <div className="muted">
-                Upload a PDF, JPG, or PNG invoice.
+                Upload a PDF, JPG, PNG, or WEBP invoice
+                (up to {maxMb} MB).
               </div>
             </div>
 

@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { UserFacingError } from './errors';
 
 declare global {
   // eslint-disable-next-line no-var
@@ -13,7 +14,7 @@ function getPool() {
   const connectionString = process.env.DATABASE_URL;
 
   if (!connectionString) {
-    throw new Error('DATABASE_URL is required');
+    throw new UserFacingError('DATABASE_URL is required', 500);
   }
 
   const pool = new Pool({

@@ -12,6 +12,8 @@
 //   body   {kind: 'goods'|'expense', route: 'current'|'bank', id, dedupe_key, confirm: id}
 //   reply  {ok: true, ...} | {ok: false, error}
 
+import { UserFacingError } from './errors';
+
 export type DeleteInvoiceRoute =
   | 'current'
   | 'bank';
@@ -45,21 +47,22 @@ export async function deleteInvoiceEverywhere(
   const token = process.env.N8N_WEBHOOK_TOKEN?.trim();
 
   if (!webhookUrl) {
-    throw new Error(
+    throw new UserFacingError(
       'N8N_ACCOUNTING_DELETE_WEBHOOK_URL (or N8N_BASE_URL) is not configured',
+      500,
     );
   }
 
   if (!token) {
-    throw new Error('N8N_WEBHOOK_TOKEN is not configured');
+    throw new UserFacingError('N8N_WEBHOOK_TOKEN is not configured', 500);
   }
 
   if (!Number.isSafeInteger(id) || id <= 0) {
-    throw new Error('Invalid record id');
+    throw new UserFacingError('Invalid record id', 400);
   }
 
   if (!dedupeKey) {
-    throw new Error('Record has no dedupe_key; refusing to delete by id alone');
+    throw new UserFacingError('Record has no dedupe_key; refusing to delete by id alone', 409);
   }
 
   const response = await fetch(webhookUrl, {
@@ -85,15 +88,17 @@ export async function deleteInvoiceEverywhere(
   try {
     result = text ? JSON.parse(text) : { ok: response.ok };
   } catch {
-    result = {
-      ok: false,
-      error: text ? text.slice(0, 300) : 'Invalid response from n8n',
-    };
+    // Not the workflow's JSON reply (proxy page, n8n error text): log it, do not show it.
+    throw new Error(
+      `Delete failed with status ${response.status}: ${text ? text.slice(0, 300) : 'Invalid response from n8n'}`,
+    );
   }
 
-  if (!response.ok || !result.ok) {
-    throw new Error(
-      result.error || `Delete failed with status ${response.status}`,
+  if (!response.ok || !result?.ok) {
+    // {ok: false, error} is the workflow's own text for the operator.
+    throw new UserFacingError(
+      (typeof result?.error === 'string' && result.error) || `Delete failed with status ${response.status}`,
+      502,
     );
   }
 

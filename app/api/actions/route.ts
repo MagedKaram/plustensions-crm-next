@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { callReminderAction, type ReminderAction } from '@/lib/n8n';
 import { query } from '@/lib/db';
+import { publicErrorMessage, publicErrorStatus } from '@/lib/errors';
 import { invoiceOptionalColumns, maxCustomerReminders, noEmailExpression } from '@/lib/schema';
 import type { DbTimestamp } from '@/lib/types';
 
@@ -150,8 +151,8 @@ export async function GET(request: NextRequest) {
     });
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 },
+      { error: publicErrorMessage(error, 'Could not read the invoice state', 'api/actions GET') },
+      { status: publicErrorStatus(error) },
     );
   }
 }
@@ -159,10 +160,11 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   let invoiceNumber = '';
   let actionToken = '';
+  let actionRaw = '';
 
   try {
     const body = (await request.json()) as { action?: string; invoice_number?: string };
-    const actionRaw = String(body.action || '').trim().toLowerCase();
+    actionRaw = String(body.action || '').trim().toLowerCase();
     invoiceNumber = String(body.invoice_number || '').trim();
 
     if (!allowedActions.has(actionRaw as ReminderAction)) {
@@ -351,9 +353,17 @@ export async function POST(request: NextRequest) {
       await clearTokenIfStillOwned(invoiceNumber, actionToken);
     }
 
+    // Crafted texts (n8n result message, config hints) are UserFacingError and keep status 500;
+    // raw pg/fetch errors are logged here and replaced with a reference id.
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 },
+      {
+        error: publicErrorMessage(
+          error,
+          'The action failed. Refresh the page to see whether it went through before trying again',
+          `api/actions ${actionRaw || 'POST'} ${invoiceNumber}`.trim(),
+        ),
+      },
+      { status: publicErrorStatus(error) },
     );
   }
 }

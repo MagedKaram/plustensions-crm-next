@@ -8,6 +8,10 @@ import {
   deleteInvoiceEverywhere,
 } from './delete-everywhere';
 
+import {
+  UserFacingError,
+} from './errors';
+
 declare global {
   // eslint-disable-next-line no-var
   var __crmBankPool:
@@ -30,8 +34,9 @@ function getBankPool() {
   if (
     !connectionString
   ) {
-    throw new Error(
+    throw new UserFacingError(
       'BANK_DATABASE_URL, TAX_DATABASE_URL, or DATABASE_URL is required',
+      500,
     );
   }
 
@@ -608,7 +613,7 @@ export async function deleteBankInvoice(
     [id],
   );
   if (!rows[0]) {
-    throw new Error('Expense invoice not found');
+    throw new UserFacingError('Expense invoice not found', 404);
   }
   return deleteInvoiceEverywhere(
     id,

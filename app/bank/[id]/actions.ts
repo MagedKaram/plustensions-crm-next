@@ -13,10 +13,20 @@ import {
   deleteBankInvoice,
 } from '@/lib/bank';
 
+import {
+  UserFacingError,
+} from '@/lib/errors';
+
+import {
+  assertSession,
+} from '@/lib/session-server';
+
 export async function saveBankInvoice(
   id: number,
   formData: FormData,
 ) {
+  await assertSession();
+
   const status = String(
     formData.get('status') ||
       'success',
@@ -51,6 +61,8 @@ export async function deleteBankInvoiceAction(
   id: number,
   formData: FormData,
 ) {
+  await assertSession();
+
   const confirmation = String(
     formData.get(
       'delete_confirmation',
@@ -61,7 +73,7 @@ export async function deleteBankInvoiceAction(
     confirmation !==
     'DELETE'
   ) {
-    throw new Error(
+    throw new UserFacingError(
       'Type DELETE to confirm invoice deletion.',
     );
   }

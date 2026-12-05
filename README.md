@@ -19,8 +19,9 @@ Next.js CRM واحد بيجمع **فواتير العملاء** (جدول `invoi
 | `/tax/invoices` | قايمة فواتير الموردين بفلاتر |
 | `/tax/invoices/[id]` | تفاصيل الفاتورة + line items + تعديل الحالة/الملاحظات |
 | `/tax/upload` | رفع فاتورة (PDF/صورة) لـ n8n |
-| `/api/tax/export` | تحميل CSV لكل سجلات الضرائب |
-| `/login`, `/api/logout`, `/api/health` | دخول / خروج / صحة |
+| `/api/tax/export` | تحميل CSV لسجلات الضرائب. الـ IBAN متخبي (`NL91 **** **** **** 4300`) إلا لو `?iban=full`. فلاتر اختيارية: `q`، `status`، `from`، `to` (YYYY-MM-DD). |
+| `/login`, `/api/logout` | دخول / خروج |
+| `/api/health` | صحة السيرفر (public). من غير login بيرجع `{"ok": true}` بس؛ التفاصيل (الـ config flags والـ hosts) بتظهر بس لو انت عامل login. |
 
 ## Environment variables
 
@@ -28,13 +29,18 @@ Next.js CRM واحد بيجمع **فواتير العملاء** (جدول `invoi
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres بتاع جدول `invoices`. داخل Coolify استخدم الـ internal host وبورت `5432`. |
 | `CRM_USERNAME` / `CRM_PASSWORD` | yes | بيانات الدخول. |
-| `CRM_AUTH_TOKEN` | yes | السر اللي بيتخزن كقيمة للكوكي (خليه طويل وعشوائي). |
-| `CRM_COOKIE_SECURE` | optional | `true` بس لما تكون على HTTPS. |
+| `CRM_AUTH_TOKEN` | yes | سر طويل وعشوائي. بيتستخدم لتوقيع كوكي الـ session لو `CRM_SESSION_SECRET` مش متظبط. |
+| `CRM_SESSION_SECRET` | optional | السر اللي بيوقّع (HMAC) كوكي الـ session. لو فاضي بيستخدم `CRM_AUTH_TOKEN`. لازم 16 حرف على الأقل (وإلا محدش هيعرف يعمل login)، استخدم قيمة طويلة وعشوائية (مثلاً `openssl rand -hex 32`). |
+| `CRM_SESSION_VERSION` | optional | default `1`. غيّره (`2`، `3`، ...) واعمل redeploy عشان تعمل logout لكل المتصفحات مرة واحدة. |
+| `CRM_COOKIE_SECURE` | optional | الكوكي `Secure` تلقائي في الـ production. حطه `false` بس لو السيرفر شغال HTTP عادي من غير HTTPS. |
+| `CRM_PUBLIC_URL` | optional | العنوان العام للـ CRM (مثلاً `https://crm.example.com`). بيتستخدم للـ redirect بعد الـ logout، وبيتقبل كـ Origin مسموح للطلبات. لو فاضي بيتاخد من `X-Forwarded-Host` / `Host`. |
+| `CRM_TRUST_X_REAL_IP` | optional | `1` = حد محاولات الـ login يستخدم `X-Real-IP`. بس لو الـ proxy دايماً بيكتبه بنفسه (Traefik أيوه، Caddy لأ). الافتراضي: آخر قيمة في `X-Forwarded-For`. |
 | `N8N_BASE_URL` + `REMINDER_WEBHOOK_SECRET` | for reminders | الـ n8n webhook بتاع `invoice-reminder-action`. |
 | `TAX_DATABASE_URL` | optional | Postgres بتاع `invoice_records` لو في قاعدة مختلفة. لو فاضي بيستخدم `DATABASE_URL`. |
 | `TAX_INVOICE_TABLE` | optional | اسم الجدول (default `invoice_records`). |
 | `CURRENCY_SYMBOL` | optional | رمز العملة في قسم الضرائب (default €). |
 | `N8N_UPLOAD_WEBHOOK_URL` + `N8N_WEBHOOK_TOKEN` | for upload | webhook استقبال الفواتير في n8n. |
+| `TAX_UPLOAD_MAX_MB` / `TAX_UPLOAD_TIMEOUT_MS` | optional | أقصى حجم للملف (1..50 ميجا، الافتراضي 15)، ووقت انتظار n8n (5000..300000 ms، الافتراضي 180000). |
 
 > مهم بخصوص الدمج: فواتير العملاء (`invoices`) وفواتير الموردين (`invoice_records`) ممكن يكونوا في قاعدتين مختلفتين.
 > لو في نفس القاعدة، `DATABASE_URL` لوحده كفاية. لو في قاعدتين، ظبط `TAX_DATABASE_URL` كمان.
@@ -54,8 +60,24 @@ npm run dev            # http://localhost:3000
 1. Application -> Source = الـ Git repo.
 2. Build Pack = Dockerfile، Port = 3000.
 3. ضيف الـ environment variables (الجدول فوق).
-4. Deploy، وبعدها افتح `/health` للتأكد.
+4. Deploy، وبعدها افتح `/api/health` للتأكد (لازم يرجع `{"ok": true}`؛ اعمل login الأول لو عايز تشوف التفاصيل).
+   الـ image فيها `HEALTHCHECK` بيكلّم `/api/health` كل 30 ثانية، والسيرفر شغال بالـ user `node` (مش root).
 5. للـ redeploy: `git push` (لو Auto Deploy شغّال) أو زرار Redeploy.
+
+> أول deploy للنسخة اللي فيها الـ session الموقّعة هيعمل logout لكل الناس مرة واحدة
+> (الكوكي القديمة كانت قيمتها الـ token نفسه، ودلوقتي مبقتش بتتقبل). اعمل login تاني وخلاص.
+
+## Security
+
+- **الكوكي (`crm_session`)** فيها session موقّعة بـ HMAC وبتنتهي بعد 12 ساعة. مفيهاش الـ password ولا الـ token.
+  لعمل logout لكل الأجهزة: غيّر `CRM_SESSION_VERSION` واعمل redeploy.
+- **Login rate limit**: 10 محاولات غلط لكل IP في 15 دقيقة، وبعدها الـ login بيرجع `429` للـ IP ده لحد ما الـ 15 دقيقة تعدّي.
+- **Login log**: كل محاولة login (ناجحة أو غلط) بتتسجّل في الـ server logs كسطر JSON واحد فيه `"crm_login"`
+  (ابحث عنه في Coolify logs).
+- **Security headers** على كل الصفحات (`next.config.ts`): Content-Security-Policy، `X-Frame-Options: DENY`،
+  `nosniff`، `Referrer-Policy`، `Permissions-Policy`، و HSTS (`max-age=31536000`).
+  لو ضفت حاجة بتتحمّل من دومين تاني (script / font / iframe / fetch من المتصفح) لازم تضيفها في الـ CSP.
+- **`/api/health`** public بس من غير تفاصيل؛ التفاصيل بتظهر بس للي عامل login.
 
 ## ملاحظات
 

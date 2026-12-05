@@ -118,11 +118,15 @@ export function InvoiceActions({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ confirm: invoiceNumber }),
       });
-      const data = await response.json();
+      // A proxy timeout returns an HTML page, not JSON.
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         if (response.status === 401) {
           window.location.assign('/login');
           return;
+        }
+        if (!data.error && [502, 503, 504, 524].includes(response.status)) {
+          throw new Error('No answer in time. Refresh the page to see whether it was deleted.');
         }
         throw new Error(data.error || 'Delete failed');
       }
