@@ -237,11 +237,28 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    let n8nResult: Awaited<ReturnType<typeof callReminderAction>>;
     try {
-      await callReminderAction(action, invoiceNumber, actionToken);
+      n8nResult = await callReminderAction(action, invoiceNumber, actionToken);
     } catch (error) {
       await clearTokenIfStillOwned(invoiceNumber, actionToken);
       throw error;
+    }
+
+    // Reminder v7 answers with what actually happened. A "not done" answer is final:
+    // show its reason now instead of polling for a change that will never come.
+    const result = n8nResult.result;
+    if (result && !result.ok) {
+      await clearTokenIfStillOwned(invoiceNumber, actionToken);
+      const message = result.message || `The ${action} action did not complete.`;
+      return NextResponse.json(
+        {
+          error: result.reason ? `${message} (${result.reason})` : message,
+          outcome: result.outcome,
+          reason: result.reason,
+        },
+        { status: result.outcome === 'blocked' ? 409 : 502 },
+      );
     }
 
     const confirmation = await waitForActionResult(action, invoiceNumber, before);
