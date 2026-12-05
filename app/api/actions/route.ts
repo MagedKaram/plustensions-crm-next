@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { callReminderAction, type ReminderAction } from '@/lib/n8n';
 import { query } from '@/lib/db';
-import { invoiceOptionalColumns, noEmailExpression } from '@/lib/schema';
+import { invoiceOptionalColumns, maxCustomerReminders, noEmailExpression } from '@/lib/schema';
 import type { DbTimestamp } from '@/lib/types';
 
 const allowedActions = new Set<ReminderAction>(['resend', 'snooze', 'paid']);
@@ -195,6 +195,18 @@ export async function POST(request: NextRequest) {
         {
           error:
             'This invoice was saved without a customer email, so a reminder cannot be sent. Use Snooze or Mark paid.',
+        },
+        { status: 409 },
+      );
+    }
+
+    // After the last automatic reminder the invoice goes to the accountant (Reminder v8 refuses
+    // a further Resend too). Snooze and Mark paid still work.
+    const maxReminders = maxCustomerReminders();
+    if (action === 'resend' && Number(before.reminder_count || 0) >= maxReminders) {
+      return NextResponse.json(
+        {
+          error: `This invoice already got ${maxReminders} reminders. No more reminders are sent: hand it to the accountant (Accountant follow-up).`,
         },
         { status: 409 },
       );

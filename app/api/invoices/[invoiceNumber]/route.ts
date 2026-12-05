@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
+import { recordInvoiceEvent } from '@/lib/events';
 import { callDeleteInvoice } from '@/lib/n8n';
 
 export const runtime = 'nodejs';
@@ -23,6 +24,7 @@ async function readConfirm(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest, context: DeleteContext) {
+  let invoiceForAudit = '';
   try {
     const { invoiceNumber } = await context.params;
     const invoice = decodeURIComponent(String(invoiceNumber || '')).trim();
@@ -55,6 +57,8 @@ export async function DELETE(request: NextRequest, context: DeleteContext) {
       return NextResponse.json({ error: 'Paid invoices cannot be deleted from the CRM.' }, { status: 409 });
     }
 
+    // n8n Delete v6 writes the 'deleted' event (with a snapshot of the row) itself.
+    invoiceForAudit = invoice;
     const result = await callDeleteInvoice(invoice);
 
     return NextResponse.json({
@@ -63,6 +67,8 @@ export async function DELETE(request: NextRequest, context: DeleteContext) {
       result,
     });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : 'Delete failed' }, { status: 500 });
+    const message = error instanceof Error ? error.message : 'Delete failed';
+    if (invoiceForAudit) await recordInvoiceEvent(invoiceForAudit, 'delete_failed', { error: message.slice(0, 500) });
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

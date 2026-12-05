@@ -1,0 +1,120 @@
+{
+  "name": "DB Migrations v1",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "64f7b746-dd93-41fe-8d31-2bb221bacf6a",
+      "name": "▶️ Run Migrations (manual only)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Read-only state report. The \"DB Migrations\" workflow runs it before and after 001_phase1.\nSELECT\n  (SELECT count(*) FROM invoices) AS invoices,\n  (SELECT count(*) FROM (SELECT invoice_number FROM invoices GROUP BY invoice_number HAVING count(*) > 1) d)\n    AS exact_duplicate_numbers,\n  (SELECT count(*) FROM (SELECT lower(btrim(invoice_number::text)) FROM invoices GROUP BY 1 HAVING count(*) > 1) d)\n    AS normalized_duplicate_numbers,\n  (SELECT count(*) FROM invoices WHERE invoice_number::text <> btrim(invoice_number::text))\n    AS untrimmed_numbers,\n  EXISTS (\n    SELECT 1\n    FROM pg_index i\n    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]\n    WHERE i.indrelid = 'public.invoices'::regclass\n      AND i.indisunique AND i.indnatts = 1 AND i.indpred IS NULL AND i.indexprs IS NULL\n      AND a.attname = 'invoice_number'\n  ) AS has_unique_invoice_number,\n  to_regclass('public.invoice_events') IS NOT NULL AS has_invoice_events,\n  to_regclass('public.schema_migrations') IS NOT NULL AS has_schema_migrations,\n  EXISTS (\n    SELECT 1 FROM information_schema.columns\n    WHERE table_schema = 'public' AND table_name = 'invoices' AND column_name = 'accountant_handoff_at'\n  ) AS has_accountant_handoff_at,\n  (SELECT count(*) FROM invoices\n    WHERE status = 'pending' AND COALESCE(reminder_count, 0) >= 3) AS pending_with_3_reminders;\n",
+        "options": {}
+      },
+      "id": "a5d28854-dd98-431e-9f6e-5372bbf56121",
+      "name": "📋 Report Before",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- 001_phase1: schema for the Phase 1 flows (main v42, reminder v8, delete v6) and the CRM.\n--\n-- Run it once with the n8n \"DB Migrations\" workflow (manual trigger). It is idempotent: every\n-- statement is IF NOT EXISTS / ON CONFLICT, so running it again changes nothing.\n-- The whole text is sent as one simple query, so Postgres runs it in one implicit transaction:\n-- if any statement fails, nothing is applied. Do not add BEGIN/COMMIT.\n--\n-- After this has run, main v42 and reminder v8 no longer run ALTER TABLE on every execution;\n-- they only check that this version is recorded in schema_migrations.\n\nCREATE TABLE IF NOT EXISTS schema_migrations (\n  version    TEXT PRIMARY KEY,\n  applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),\n  notes      TEXT\n);\n\n-- Columns the flows used to add at run time (main v41 \"Ensure Invoice Schema + Locks\" and\n-- reminder v7 \"Ensure Reminder Columns\"), plus accountant_handoff_at for the CRM follow-up list.\nALTER TABLE invoices\n  ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS last_admin_reminder_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS next_admin_reminder_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS last_customer_reminder_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS payment_link_created_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS payment_link_expires_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS customer_phone TEXT,\n  ADD COLUMN IF NOT EXISTS customer_folder_id TEXT,\n  ADD COLUMN IF NOT EXISTS telegram_submitter_chat_id TEXT,\n  ADD COLUMN IF NOT EXISTS telegram_admin_chat_id TEXT,\n  ADD COLUMN IF NOT EXISTS telegram_approved_by_user_id TEXT,\n  ADD COLUMN IF NOT EXISTS central_drive_file_id TEXT,\n  ADD COLUMN IF NOT EXISTS central_drive_file_url TEXT,\n  ADD COLUMN IF NOT EXISTS central_archive_folder_id TEXT,\n  ADD COLUMN IF NOT EXISTS drive_file_name TEXT,\n  ADD COLUMN IF NOT EXISTS delivery_status TEXT,\n  ADD COLUMN IF NOT EXISTS reminder_action_token TEXT,\n  ADD COLUMN IF NOT EXISTS reminder_action_token_expires_at TIMESTAMPTZ,\n  -- set when a Resend is claimed, cleared when it is recorded: stops two Resends running at once\n  ADD COLUMN IF NOT EXISTS reminder_send_started_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS accountant_handoff_at TIMESTAMPTZ;\n\nCREATE INDEX IF NOT EXISTS idx_invoices_reminder_due\n  ON invoices (status, next_admin_reminder_at, sent_at);\n\nCREATE TABLE IF NOT EXISTS invoice_processing_locks (\n  invoice_number TEXT PRIMARY KEY,\n  locked_by      TEXT,\n  locked_at      TIMESTAMPTZ NOT NULL DEFAULT now(),\n  locked_until   TIMESTAMPTZ NOT NULL DEFAULT now() + interval '15 minutes'\n);\n\nCREATE TABLE IF NOT EXISTS invoice_pending_reviews (\n  review_id  TEXT PRIMARY KEY,\n  payload    JSONB NOT NULL,\n  saved_at   TIMESTAMPTZ NOT NULL DEFAULT now(),\n  expires_at TIMESTAMPTZ NOT NULL DEFAULT now() + interval '7 days'\n);\n\n-- Audit trail. No foreign key on purpose: events must survive a deleted invoice.\nCREATE TABLE IF NOT EXISTS invoice_events (\n  id             BIGSERIAL PRIMARY KEY,\n  invoice_number TEXT NOT NULL,\n  event_type     TEXT NOT NULL,\n  source         TEXT NOT NULL,\n  actor          TEXT,\n  details        JSONB NOT NULL DEFAULT '{}'::jsonb,\n  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()\n);\nCREATE INDEX IF NOT EXISTS idx_invoice_events_number ON invoice_events (invoice_number, created_at DESC);\nCREATE INDEX IF NOT EXISTS idx_invoice_events_type ON invoice_events (event_type, created_at DESC);\n\n-- One row per invoice number. The main flow's upsert (ON CONFLICT (invoice_number)) already needs\n-- such an index, so it most likely exists. Only create it when it is missing and the data has no\n-- duplicates; otherwise leave the table alone (the report step shows the duplicate count).\nDO $$\nBEGIN\n  IF NOT EXISTS (\n    SELECT 1\n    FROM pg_index i\n    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]\n    WHERE i.indrelid = 'public.invoices'::regclass\n      AND i.indisunique\n      AND i.indnatts = 1\n      AND i.indpred IS NULL\n      AND i.indexprs IS NULL\n      AND a.attname = 'invoice_number'\n  ) AND NOT EXISTS (\n    SELECT 1 FROM invoices GROUP BY invoice_number HAVING count(*) > 1\n  ) THEN\n    CREATE UNIQUE INDEX invoices_invoice_number_unique ON invoices (invoice_number);\n  END IF;\nEND $$;\n\nINSERT INTO schema_migrations (version, notes)\nVALUES ('001_phase1', 'invoice_events, accountant_handoff_at, run-time columns, unique invoice_number')\nON CONFLICT (version) DO NOTHING;\n\nSELECT true AS migration_001_applied;\n",
+        "options": {}
+      },
+      "id": "7e28451f-573e-4f5b-b900-23a3d5820df8",
+      "name": "🧱 Apply 001_phase1",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        480,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Read-only state report. The \"DB Migrations\" workflow runs it before and after 001_phase1.\nSELECT\n  (SELECT count(*) FROM invoices) AS invoices,\n  (SELECT count(*) FROM (SELECT invoice_number FROM invoices GROUP BY invoice_number HAVING count(*) > 1) d)\n    AS exact_duplicate_numbers,\n  (SELECT count(*) FROM (SELECT lower(btrim(invoice_number::text)) FROM invoices GROUP BY 1 HAVING count(*) > 1) d)\n    AS normalized_duplicate_numbers,\n  (SELECT count(*) FROM invoices WHERE invoice_number::text <> btrim(invoice_number::text))\n    AS untrimmed_numbers,\n  EXISTS (\n    SELECT 1\n    FROM pg_index i\n    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]\n    WHERE i.indrelid = 'public.invoices'::regclass\n      AND i.indisunique AND i.indnatts = 1 AND i.indpred IS NULL AND i.indexprs IS NULL\n      AND a.attname = 'invoice_number'\n  ) AS has_unique_invoice_number,\n  to_regclass('public.invoice_events') IS NOT NULL AS has_invoice_events,\n  to_regclass('public.schema_migrations') IS NOT NULL AS has_schema_migrations,\n  EXISTS (\n    SELECT 1 FROM information_schema.columns\n    WHERE table_schema = 'public' AND table_name = 'invoices' AND column_name = 'accountant_handoff_at'\n  ) AS has_accountant_handoff_at,\n  (SELECT count(*) FROM invoices\n    WHERE status = 'pending' AND COALESCE(reminder_count, 0) >= 3) AS pending_with_3_reminders;\n",
+        "options": {}
+      },
+      "id": "0bcf3812-ee59-4535-acc6-c82353280b4b",
+      "name": "📋 Report After",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        720,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "▶️ Run Migrations (manual only)": {
+      "main": [
+        [
+          {
+            "node": "📋 Report Before",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📋 Report Before": {
+      "main": [
+        [
+          {
+            "node": "🧱 Apply 001_phase1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Apply 001_phase1": {
+      "main": [
+        [
+          {
+            "node": "📋 Report After",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Amsterdam",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "tlq1t5NfS1VcowDT"
+  }
+}

@@ -10,11 +10,14 @@ export function InvoiceActions({
   invoiceNumber,
   status,
   noEmail = false,
+  maxRemindersReached = false,
 }: {
   invoiceNumber: string;
   status?: string | null;
   /** Saved without a customer e-mail: Resend can never work, so it is hidden (Snooze still works). */
   noEmail?: boolean;
+  /** All automatic reminders were sent: Resend is hidden, the invoice is on the accountant list. */
+  maxRemindersReached?: boolean;
 }) {
   const [loading, setLoading] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -141,7 +144,7 @@ export function InvoiceActions({
   return (
     <div>
       <div className="actions invoice-actions">
-        {noEmail ? null : (
+        {noEmail || maxRemindersReached ? null : (
           <button className="btn small action-resend" disabled={!!loading} onClick={() => run('resend')}>
             {loading === 'resend' ? 'Sending…' : 'Resend'}
           </button>

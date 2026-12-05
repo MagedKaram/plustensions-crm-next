@@ -12,7 +12,8 @@ type InvoiceColumnName =
   | 'sent_at'
   | 'invoice_date'
   | 'created_at'
-  | 'delivery_status';
+  | 'delivery_status'
+  | 'accountant_handoff_at';
 
 type ColumnNameRow = {
   column_name: InvoiceColumnName;
@@ -49,6 +50,7 @@ async function loadInvoiceOptionalColumns() {
     'invoice_date',
     'created_at',
     'delivery_status',
+    'accountant_handoff_at',
   ];
 
   const rows = await query<ColumnNameRow>(
@@ -77,6 +79,8 @@ async function loadInvoiceOptionalColumns() {
     invoiceDate: found.has('invoice_date'),
     createdAt: found.has('created_at'),
     deliveryStatus: found.has('delivery_status'),
+    // Added by migration 001_phase1 (n8n "DB Migrations v1").
+    accountantHandoffAt: found.has('accountant_handoff_at'),
   };
 }
 
@@ -95,6 +99,18 @@ export function noEmailExpression(columns: InvoiceOptionalColumns) {
       // which would make `NOT <expr>` drop them from the "Emailed" filter.
       `(COALESCE(delivery_status = 'no_email', false) OR ${missingEmail})`
     : `(${missingEmail})`;
+}
+
+/**
+ * Customer reminders before an invoice goes to the accountant (REMINDER_MAX_CUSTOMER_REMINDERS,
+ * integer 1..10, default 3). Reminder v8 in n8n reads the same variable: after this many
+ * reminders it stops the daily Telegram prompt, and the CRM lists the invoice for the accountant.
+ */
+export function maxCustomerReminders(): number {
+  const raw = String(process.env.REMINDER_MAX_CUSTOMER_REMINDERS ?? '').trim();
+  // Same parsing as the n8n reminder workflow (v8), so both sides agree on the limit.
+  const n = Number(raw);
+  return raw !== '' && Number.isInteger(n) && n >= 1 && n <= 10 ? n : 3;
 }
 
 /** Business time zone: all "today", due-date and month calculations use it. */

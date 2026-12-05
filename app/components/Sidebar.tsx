@@ -115,6 +115,12 @@ const customerNav: Item[] = [
     icon: I.users,
     match: (p) => p.startsWith('/customers'),
   },
+  {
+    href: '/accountant',
+    label: 'Accountant follow-up',
+    icon: I.report,
+    match: (p) => p.startsWith('/accountant'),
+  },
 ];
 
 const taxNav: Item[] = [
