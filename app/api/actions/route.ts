@@ -72,6 +72,9 @@ function actionCompleted(
   }
 
   if (action === 'resend') {
+    // Reminder v6 asks Mollie first: if the customer already paid, it marks the invoice
+    // paid and sends no e-mail. That also ends the action.
+    if (String(after.status || '').toLowerCase() === 'paid') return true;
     return (
       asCount(after.reminder_count) > asCount(before.reminder_count) ||
       reminderTimestampAdvanced(before, after)
@@ -280,6 +283,17 @@ export async function POST(request: NextRequest) {
       const reminderAdvanced =
         asCount(after.reminder_count) > asCount(before.reminder_count) ||
         reminderTimestampAdvanced(before, after);
+
+      // Reminder v6 found the payment in Mollie (or it was paid meanwhile) and sent nothing.
+      if (!reminderAdvanced && String(after.status || '').toLowerCase() === 'paid') {
+        return NextResponse.json({
+          ok: true,
+          action,
+          invoice_number: invoiceNumber,
+          already_paid: true,
+          message: 'Invoice is already paid. No reminder was sent.',
+        });
+      }
 
       if (!reminderAdvanced) {
         return NextResponse.json(

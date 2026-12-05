@@ -85,10 +85,15 @@ export function InvoiceActions({
         return;
       }
 
-      const successMessage =
-        action === 'paid' ? 'Marked paid' : action === 'snooze' ? 'Snoozed for 7 days' : 'Reminder sent';
+      const successMessage = data.already_paid
+        ? data.message || 'Already paid in Mollie. Marked paid.'
+        : action === 'paid'
+          ? 'Marked paid'
+          : action === 'snooze'
+            ? 'Snoozed for 7 days'
+            : 'Reminder sent';
       setMessage(successMessage);
-      window.setTimeout(() => window.location.reload(), 700);
+      window.setTimeout(() => window.location.reload(), data.already_paid ? 2500 : 700);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Failed');
     } finally {
