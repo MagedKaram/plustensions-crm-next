@@ -1,0 +1,4181 @@
+{
+  "name": "Invoice Reminder - v9 Paid Details + Params",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "1a3d0fb4-6b71-432a-bd1e-69de4d5f2cc2",
+      "name": "🚀 Manual Catch-up Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        2896,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 31 15 * * *"
+            }
+          ]
+        }
+      },
+      "id": "4867a799-6935-488a-a7be-b909134cac3f",
+      "name": "⏰ Daily Reminder Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        2880,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- v9: the columns come from migrations 001_phase1 and 002_phase3 (n8n \"DB Migrations v1\" / \"DB Migrations v2\").\n-- p1 = payment term in days (PAYMENT_TERM_DAYS, 1..90, default 14), passed as a query parameter.\nDO $$\nBEGIN\n  IF to_regclass('public.schema_migrations') IS NULL THEN\n    RAISE EXCEPTION 'DB migration 001_phase1 is not applied. Run the n8n workflow \"DB Migrations v1\" first.';\n  END IF;\n  IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = '001_phase1') THEN\n    RAISE EXCEPTION 'DB migration 001_phase1 is not applied. Run the n8n workflow \"DB Migrations v1\" first.';\n  END IF;\n  IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = '002_phase3') THEN\n    RAISE EXCEPTION 'DB migration 002_phase3 is not applied. Run the n8n workflow \"DB Migrations v2\" first.';\n  END IF;\nEND $$;\n\nUPDATE invoices\nSET due_date = (now() AT TIME ZONE 'Europe/Amsterdam')::date + $1::int\nWHERE status = 'pending'\n  AND delivery_status = 'no_email'\n  AND (due_date IS NULL OR due_date::text !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}')\n  AND (invoice_date IS NULL OR invoice_date::text !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}');\n\nSELECT true AS reminder_schema_ready;",
+        "options": {
+          "queryReplacement": "={{ [ (function (v) { const s = String(v == null ? '' : v).trim(); if (!/^[0-9][0-9]?$/.test(s)) return 14; const n = Number(s); return (Number.isInteger(n) && n >= 1 && n <= 90) ? n : 14; })($env.PAYMENT_TERM_DAYS) ] }}"
+        }
+      },
+      "id": "49f0f425-f31f-42b9-8944-9396671e6fdd",
+      "name": "🧱 Check Schema + Backfill Due Dates",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3168,
+        -96
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- v9: p1 = payment term days, p2 = max customer reminders, p3 = excluded customer e-mails (comma list).\n-- Only status 'pending' rows: main v43 outbox rows ('sending') never get a prompt.\nSELECT\n  invoice_number,\n  customer_name,\n  customer_email,\n  total,\n  currency,\n  mollie_payment_id,\n  mollie_checkout,\n  drive_file_id,\n  drive_file_url,\n  reminder_count,\n  invoice_date,\n  due_date,\n  sent_at,\n  last_admin_reminder_at,\n  next_admin_reminder_at,\n  last_customer_reminder_at,\n  payment_link_created_at,\n  payment_link_expires_at,\n  telegram_submitter_chat_id,\n  telegram_admin_chat_id,\n  telegram_approved_by_user_id,\n  FLOOR(EXTRACT(EPOCH FROM (now() - sent_at)) / 86400)::int AS days_since_sent,\n  to_char(d.due_effective, 'YYYY-MM-DD') AS due_date_effective,\n  (t.today_ams - d.due_effective)::int AS days_overdue,\n  t.term_days AS payment_term_days,\n  $2::int AS max_customer_reminders,\n  e.no_email,\n  CASE\n    WHEN customer_email IS NULL OR btrim(customer_email) = '' THEN 'BLOCKED_NO_EMAIL'\n    WHEN drive_file_id IS NULL OR btrim(drive_file_id) = '' THEN 'BLOCKED_NO_PDF'\n    WHEN COALESCE(reminder_count,0) = 0 AND last_customer_reminder_at IS NULL THEN 'NEVER_REMINDED'\n    ELSE 'DUE_AGAIN'\n  END AS reminder_state\nFROM invoices\nCROSS JOIN LATERAL (\n  SELECT $1::int AS term_days,\n         (now() AT TIME ZONE 'Europe/Amsterdam')::date AS today_ams\n) t\nCROSS JOIN LATERAL (\n  SELECT COALESCE(\n    CASE WHEN due_date::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN left(due_date::text, 10)::date END,\n    CASE WHEN invoice_date::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN left(invoice_date::text, 10)::date END + t.term_days,\n    (sent_at AT TIME ZONE 'Europe/Amsterdam')::date + t.term_days\n  ) AS due_effective\n) d\nCROSS JOIN LATERAL (\n  SELECT (COALESCE(delivery_status = 'no_email', false) OR customer_email IS NULL OR btrim(customer_email) = '') AS no_email\n) e\nWHERE status = 'pending'\n  -- v9: owner/test addresses (p3: comma list from REMINDER_EXCLUDED_EMAILS) get no prompt\n  AND NOT (COALESCE(LOWER(BTRIM(customer_email)), '') = ANY (string_to_array($3::text, ',')))\n  -- v8: after the last customer reminder the daily prompt stops; the CRM lists it for the accountant.\n  AND (e.no_email OR COALESCE(reminder_count, 0) < $2::int)\n  AND t.today_ams > d.due_effective\n  AND (\n    (\n      NOT e.no_email\n      AND sent_at IS NOT NULL\n      AND sent_at <= now() - interval '7 days'\n      AND now() >= COALESCE(\n        next_admin_reminder_at,\n        CASE\n          WHEN last_customer_reminder_at IS NOT NULL THEN last_customer_reminder_at + interval '7 days'\n          ELSE sent_at + interval '7 days'\n        END\n      )\n    )\n    OR (\n      e.no_email\n      AND (next_admin_reminder_at IS NULL OR now() >= next_admin_reminder_at)\n    )\n  )\nORDER BY COALESCE(next_admin_reminder_at, sent_at + interval '7 days') ASC, sent_at ASC;",
+        "options": {
+          "queryReplacement": "={{ [ (function (v) { const s = String(v == null ? '' : v).trim(); if (!/^[0-9][0-9]?$/.test(s)) return 14; const n = Number(s); return (Number.isInteger(n) && n >= 1 && n <= 90) ? n : 14; })($env.PAYMENT_TERM_DAYS), (function (v) { const n = Number(String(v == null ? '' : v).trim()); return (Number.isInteger(n) && n >= 1 && n <= 10) ? n : 3; })($env.REMINDER_MAX_CUSTOMER_REMINDERS), (function (v) { const raw = String(v == null ? '' : v).trim() || 'facturen@salonmaher.nl'; return raw.split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(function (s) { return /^[^\\s'@,]+@[^\\s'@,]+$/.test(s); }).join(','); })($env.REMINDER_EXCLUDED_EMAILS) ] }}"
+        }
+      },
+      "id": "d2531cda-ad4e-4db5-8bc0-e6e89a950429",
+      "name": "🧾 Get Due Pending Invoices",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3424,
+        -96
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $json;\nconst esc = (v) => String(v ?? '—').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));\nconst AMS_TZ = 'Europe/Amsterdam';\nconst fmtAms = (v) => {\n  if (v === null || v === undefined || v === '') return '—';\n  const d = new Date(v);\n  if (isNaN(d.getTime())) return String(v);\n  try { return d.toLocaleString('nl-NL', { timeZone: AMS_TZ }); } catch (e) { return d.toISOString(); }\n};\n// Due date arrives as a plain 'YYYY-MM-DD' string: format without any timezone shift.\nconst fmtYmd = (v) => {\n  const m = /^(\\d{4})-(\\d{2})-(\\d{2})/.exec(String(v ?? '').trim());\n  return m ? `${m[3]}-${m[2]}-${m[1]}` : '—';\n};\nconst invoiceNumber = String(inv.invoice_number || '').trim();\n\nconst submitter = String(inv.telegram_submitter_chat_id || '').trim();\nconst fallback = String(inv.telegram_admin_chat_id || $env.ADMIN_CHAT_ID || '').trim();\nconst chatId = submitter || fallback || null;\nif (!chatId) throw new Error('No Telegram submitter/admin chat id is available for invoice ' + invoiceNumber);\n\n// v9: unpredictable token from require('crypto').randomBytes. Rejection sampling (bytes < 252 = 7 * 36)\n// keeps every character equally likely.\nconst token = (() => {\n  const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';\n  const rnd = require('crypto');\n  let t = '';\n  while (t.length < 14) {\n    for (const b of rnd.randomBytes(32)) {\n      if (b < 252 && t.length < 14) t += abc[b % abc.length];\n    }\n  }\n  return t;\n})();\nconst MAX_REMINDERS = (() => { const n = Number(String($env.REMINDER_MAX_CUSTOMER_REMINDERS ?? '').trim()); return Number.isInteger(n) && n >= 1 && n <= 10 ? n : 3; })();\nconst sentCount = Number(inv.reminder_count || 0);\nconst stageNote = sentCount + 1 >= MAX_REMINDERS\n  ? '⚠️ <b>The next reminder is the FINAL one</b> (' + MAX_REMINDERS + '/' + MAX_REMINDERS + '). After it, no more prompts: the invoice goes to the CRM accountant list.'\n  : 'Next reminder: ' + (sentCount + 1) + '/' + MAX_REMINDERS + (sentCount === 0 ? ' (friendly)' : ' (firm)');\nconst days = Number(inv.days_since_sent ?? 0);\nconst expires = inv.payment_link_expires_at ? new Date(inv.payment_link_expires_at) : null;\nconst expiresText = expires && !isNaN(expires.getTime()) ? fmtAms(expires) : '—';\nconst dueText = fmtYmd(inv.due_date_effective);\nconst overdueNum = Number(inv.days_overdue);\nconst overdueText = (inv.days_overdue === null || inv.days_overdue === undefined || !Number.isFinite(overdueNum)) ? '—' : String(overdueNum);\nconst hasCheckout = !!String(inv.mollie_checkout || '').trim();\nconst isExpired = !hasCheckout || !expires || isNaN(expires.getTime()) || expires.getTime() <= Date.now();\nconst linkText = hasCheckout ? (isExpired ? 'expired - renew on resend' : 'available') : 'missing - renew on resend';\nconst emailOk = /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(String(inv.customer_email || '').trim());\nconst submitterNote = submitter ? null : '⚠️ Original submitter ID ontbreekt; dit bericht gebruikt de admin fallback.';\nconst noEmail = inv.no_email === true || inv.no_email === 't' || inv.no_email === 'true';\n\nconst textNoEmail = [\n  '⏰ <b>Unpaid invoice (saved without email)</b>',\n  '',\n  `📄 Invoice: <b>#${esc(invoiceNumber)}</b>`,\n  `👤 Customer: ${esc(inv.customer_name)}`,\n  `💰 Amount: <b>${esc(inv.currency || 'EUR')} ${esc(inv.total)}</b>`,\n  `📅 Due: <b>${esc(dueText)}</b>`,\n  `⌛ Overdue: <b>${esc(overdueText)} days</b>`,\n  `📎 PDF: ${inv.drive_file_id ? 'saved in Drive' : '<b>missing</b>'}`,\n  submitterNote,\n  '',\n  'الفاتورة دي اتحفظت من غير إيميل، فمفيش تذكير بيتبعت للعميل ومفيش لينك دفع.',\n  '<b>العميل دفع؟</b>',\n  '• دفع خلاص: يحولها Paid.',\n  '• لسه: أسألك تاني بعد أسبوع.',\n  'لو مختارتش حاجة، هسألك تاني بكرة.'\n].filter(Boolean).join('\\n');\n\nconst text = [\n  '⏰ <b>Unpaid invoice reminder</b>',\n  '',\n  `📄 Invoice: <b>#${esc(invoiceNumber)}</b>`,\n  `👤 Customer: ${esc(inv.customer_name)}`,\n  `📧 Email: ${emailOk ? esc(inv.customer_email) : '<b>MISSING / INVALID</b>'}`,\n  `💰 Amount: <b>${esc(inv.currency || 'EUR')} ${esc(inv.total)}</b>`,\n  `🗓️ Sent: ${esc(fmtAms(inv.sent_at))}`,\n  `📅 Due: <b>${esc(dueText)}</b>`,\n  `⌛ Overdue: <b>${esc(overdueText)} days</b>`,\n  `⏱️ Open: <b>${esc(days)} days</b>`,\n  `🔁 Customer reminders sent: <b>${esc(sentCount)} / ${esc(MAX_REMINDERS)}</b>`,\n  stageNote,\n  `🔗 Payment link: ${esc(linkText)}`,\n  `🕒 Link expires: ${esc(expiresText)}`,\n  `📎 PDF: ${inv.drive_file_id ? 'saved' : '<b>missing</b> - upload PDF first'}`,\n  submitterNote,\n  '',\n  inv.reminder_state === 'NEVER_REMINDED'\n    ? '<b>No customer reminder has been sent yet.</b>'\n    : 'This invoice is due for another reminder decision.',\n  '',\n  'اختار الإجراء:',\n  '• ابعتله تاني: يرسل reminder للعميل ويجدد لينك Mollie لو محتاج.',\n  '• تأجيل أسبوع: مفيش إيميل للعميل.',\n  '• دفع خلاص: يحولها Paid يدوي.'\n].filter(Boolean).join('\\n');\n\nconst cb = (action) => {\n  const value = `invoice_reminder|${action}|${invoiceNumber}|${token}`;\n  if (Buffer.byteLength(value, 'utf8') > 64) {\n    throw new Error('Telegram callback_data exceeds 64 bytes for invoice: ' + invoiceNumber);\n  }\n  return value;\n};\n\nreturn [{ json: {\n  ...inv,\n  telegram_chat_id: String(chatId),\n  reminder_action_token: token,\n  // v9: values for the static \"Arm Reminder Prompt\" statement.\n  arm_invoice_number: invoiceNumber,\n  telegramBody: {\n    chat_id: String(chatId),\n    text: noEmail ? textNoEmail : text,\n    parse_mode: 'HTML',\n    disable_web_page_preview: true,\n    reply_markup: { inline_keyboard: noEmail ? [\n      [{ text: '✅ دفع خلاص', callback_data: cb('paid') }],\n      [{ text: '⏰ لسه، اسألني بعد أسبوع', callback_data: cb('snooze') }]\n    ] : [\n      [{ text: '📧 ابعتله تاني', callback_data: cb('resend') }],\n      [{ text: '⏰ تأجيل أسبوع', callback_data: cb('snooze') }],\n      [{ text: '✅ دفع خلاص', callback_data: cb('paid') }]\n    ] }\n  }\n}}];"
+      },
+      "id": "cc4d0f2c-3f01-4ea0-88a2-7f65d3b31df9",
+      "name": "🧩 Build Telegram Reminder Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3808,
+        -96
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.telegramBody }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "33d17914-084f-4c0e-80e6-82dc27dc506b",
+      "name": "📲 Telegram: Ask Submitter",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3968,
+        -96
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE invoices\n-- v9: p1 = invoice number, p2 = new single-use action token (valid 2 days).\nSET last_admin_reminder_at = now(),\n    next_admin_reminder_at = (date_trunc('day', now() AT TIME ZONE 'Europe/Amsterdam') + interval '1 day') AT TIME ZONE 'Europe/Amsterdam',\n    reminder_action_token = $2::text,\n    reminder_action_token_expires_at = now() + interval '2 days'\nWHERE invoice_number = $1 AND status = 'pending'\nRETURNING invoice_number, next_admin_reminder_at, reminder_action_token;",
+        "options": {
+          "queryReplacement": "={{ [ $('🧩 Build Telegram Reminder Message').item.json.arm_invoice_number, $('🧩 Build Telegram Reminder Message').item.json.reminder_action_token ] }}"
+        }
+      },
+      "id": "b855d7dc-aa01-4bdc-888b-bd49b098bf35",
+      "name": "🗄️ Arm Reminder Prompt",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        4224,
+        -96
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "invoice-reminder-action",
+        "options": {},
+        "responseMode": "responseNode"
+      },
+      "id": "024116d8-6d60-4b97-b0b0-e065341c2158",
+      "name": "🌐 Reminder Action Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        2896,
+        496
+      ],
+      "webhookId": "720f8c1e-df81-4b36-a15f-9b757f8833a9"
+    },
+    {
+      "parameters": {
+        "jsCode": "// v9: secret checked with crypto.timingSafeEqual on sha256 digests (equal length, constant time).\n// Optional fields (older callers do not send them): paid_at, payment_method, payment_note, actor.\n// Nothing here goes into SQL text: the next nodes pass these values as query parameters.\nconst c = require('crypto');\nconst sha = (v) => c.createHash('sha256').update(String(v ?? '')).digest();\nconst safeEqual = (a, b) => c.timingSafeEqual(sha(a), sha(b));\n\nconst body = $json.body || {};\nconst q = $json.query || {};\nconst headers = $json.headers || {};\nconst pick = (k) => body[k] ?? q[k] ?? null;\nconst action = String(pick('action') ?? '').trim().toLowerCase();\nconst invoiceNumber = String(pick('invoice_number') ?? '').trim();\nconst actionToken = String(pick('action_token') ?? '').trim();\nconst callbackChatId = body.callback_chat_id ?? q.callback_chat_id ?? null;\nconst callbackFromUserId = body.callback_from_user_id ?? q.callback_from_user_id ?? null;\nconst supplied = String(headers['x-reminder-secret'] || headers['X-Reminder-Secret'] || '');\nconst expected = String($env.REMINDER_WEBHOOK_SECRET || '').trim();\nconst allowed = ['resend','snooze','paid'].includes(action);\nconst secretConfigured = expected.length >= 16;\nconst secretOk = secretConfigured && safeEqual(supplied, expected);\nconst termDays = (() => { const s = String($env.PAYMENT_TERM_DAYS ?? '').trim(); if (!/^[0-9][0-9]?$/.test(s)) return 14; const n = Number(s); return n >= 1 && n <= 90 ? n : 14; })();\nconst invoiceOk = invoiceNumber.length > 0;\n\n// --- v9 optional fields -------------------------------------------------------------------\nconst blank = (v) => v === null || v === undefined || String(v).trim() === '';\nconst amsToday = (() => {\n  const parts = {};\n  for (const p of new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Amsterdam', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())) parts[p.type] = p.value;\n  return parts.year + '-' + parts.month + '-' + parts.day;\n})();\nconst PAYMENT_METHODS = ['bank', 'cash', 'mollie', 'other'];\nconst ACTOR_RE = /^crm:[A-Za-z0-9._@-]{1,60}$/;\nlet fieldError = null;\nlet reqPaidAt = null;\nlet reqPaymentMethod = null;\nlet reqPaymentNote = null;\nlet reqActor = null;\nconst rawPaidAt = pick('paid_at');\nif (!blank(rawPaidAt)) {\n  const s = typeof rawPaidAt === 'string' ? rawPaidAt.trim() : '';\n  const m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(s);\n  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;\n  const real = !!m && d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);\n  if (!real || Number(m[1]) < 2000) fieldError = fieldError || 'invalid paid_at (expected a real date YYYY-MM-DD, year 2000 or later)';\n  else if (s > amsToday) fieldError = fieldError || 'paid_at is in the future (Europe/Amsterdam)';\n  else reqPaidAt = s;\n}\nconst rawMethod = pick('payment_method');\nif (!blank(rawMethod)) {\n  const s = typeof rawMethod === 'string' ? rawMethod.trim().toLowerCase() : '';\n  if (!PAYMENT_METHODS.includes(s)) fieldError = fieldError || 'invalid payment_method (bank, cash, mollie or other)';\n  else reqPaymentMethod = s;\n}\nconst rawNote = pick('payment_note');\nif (rawNote !== null && rawNote !== undefined) {\n  if (typeof rawNote !== 'string') fieldError = fieldError || 'invalid payment_note (must be text)';\n  else if (rawNote.trim().length > 500) fieldError = fieldError || 'payment_note is longer than 500 characters';\n  else reqPaymentNote = rawNote.trim() || null;\n}\nconst rawActor = pick('actor');\nif (!blank(rawActor)) {\n  const s = typeof rawActor === 'string' ? rawActor.trim() : '';\n  if (!ACTOR_RE.test(s)) fieldError = fieldError || 'invalid actor (expected crm:<username>)';\n  else reqActor = s;\n}\n// invoice_events.actor: the CRM user when the CRM calls with an actor; Telegram callers keep the v8 rule.\nconst fromCrm = !String(callbackChatId ?? '').trim();\nconst uid = String(callbackFromUserId ?? '').trim();\nconst legacyActor = uid ? 'telegram:' + uid : (String(callbackChatId ?? '').trim() ? 'telegram' : 'crm');\nconst eventActor = fromCrm && reqActor ? reqActor : legacyActor;\n\nreturn [{ json: {\n  action, invoice_number: invoiceNumber, action_token: actionToken,\n  callback_chat_id: callbackChatId, callback_from_user_id: callbackFromUserId,\n  token_ok: secretOk && allowed && invoiceOk && !fieldError,\n  term_days: termDays,\n  req_paid_at: reqPaidAt,\n  req_payment_method: reqPaymentMethod,\n  req_payment_note: reqPaymentNote,\n  req_actor: reqActor,\n  event_actor: eventActor,\n  invalid_reason: !secretConfigured ? 'REMINDER_WEBHOOK_SECRET is not configured securely' : (!secretOk ? 'invalid secret' : (!allowed ? 'invalid action' : (!invoiceOk ? 'missing invoice_number' : (fieldError || null))))\n}}];"
+      },
+      "id": "560f6c89-376e-4b43-af71-6b40428ac77b",
+      "name": "🧾 Parse Reminder Action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3168,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.token_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "38371812-c714-42db-b92c-8b15f4168760",
+      "name": "✅ Valid Reminder Action?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3424,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.callback_chat_id || $env.ADMIN_CHAT_ID }}",
+        "text": "=⚠️ Reminder action blocked.\nReason: {{ $json.invalid_reason }}\nInvoice: {{ $json.invoice_number || '—' }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "31358a27-9420-43f2-b3ee-9bb1bd7e54aa",
+      "name": "⚠️ Telegram: Invalid Reminder Action",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3680,
+        704
+      ],
+      "webhookId": "c56ea24e-d4d9-42bf-b672-1bb56ae56b63",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- v9: p1 action, p2 action token, p3 callback chat, p4 callback user, p5 invoice number, p6 term days.\nSELECT $1::text AS action, $2::text AS action_token, $3::text AS callback_chat_id, $4::text AS callback_from_user_id,\n  (i.invoice_number IS NOT NULL) AS invoice_found, COALESCE(i.invoice_number::text, $5::text) AS invoice_number,\n  i.customer_name, i.customer_email, i.total, i.currency, i.mollie_payment_id, i.mollie_checkout, i.drive_file_id, i.drive_file_url,\n  i.reminder_count, i.status, i.sent_at, i.last_customer_reminder_at, i.next_admin_reminder_at,\n  i.payment_link_created_at, i.payment_link_expires_at,\n  i.telegram_submitter_chat_id, i.telegram_admin_chat_id, i.telegram_approved_by_user_id,\n  i.reminder_action_token AS stored_action_token, i.reminder_action_token_expires_at,\n  to_char(d.due_effective, 'YYYY-MM-DD') AS due_date_effective,\n  ((now() AT TIME ZONE 'Europe/Amsterdam')::date - d.due_effective)::int AS days_overdue,\n  EXISTS (SELECT 1 FROM schema_migrations WHERE version = '002_phase3') AS schema_002_ready\nFROM (SELECT 1) x\nLEFT JOIN LATERAL (SELECT * FROM invoices WHERE invoice_number = $5 LIMIT 1) i ON true\nLEFT JOIN LATERAL (\n  SELECT COALESCE(\n    CASE WHEN i.due_date::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN left(i.due_date::text, 10)::date END,\n    CASE WHEN i.invoice_date::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN left(i.invoice_date::text, 10)::date END + $6::int,\n    (i.sent_at AT TIME ZONE 'Europe/Amsterdam')::date + $6::int\n  ) AS due_effective\n) d ON true;",
+        "options": {
+          "queryReplacement": "={{ [ $('🧾 Parse Reminder Action').first().json.action, $('🧾 Parse Reminder Action').first().json.action_token, String($('🧾 Parse Reminder Action').first().json.callback_chat_id || ''), String($('🧾 Parse Reminder Action').first().json.callback_from_user_id || ''), $('🧾 Parse Reminder Action').first().json.invoice_number, $('🧾 Parse Reminder Action').first().json.term_days ] }}"
+        }
+      },
+      "id": "37417e70-1d42-4087-ad9f-634f1e3f3436",
+      "name": "🗄️ Get Invoice For Action",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3920,
+        496
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "resend",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e4090c20-c01c-47cd-958c-263237e61e02",
+      "name": "📧 Action = Resend?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5104,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $json;\nconst expires = inv.payment_link_expires_at ? new Date(inv.payment_link_expires_at) : null;\nconst hasCheckout = !!String(inv.mollie_checkout || '').trim();\nconst hasPaymentLinkId = !!String(inv.mollie_payment_id || '').trim();\nconst expired =\n  !hasCheckout ||\n  !hasPaymentLinkId ||\n  !expires ||\n  isNaN(expires.getTime()) ||\n  expires.getTime() <= Date.now();\n\nreturn [{\n  json: {\n    ...inv,\n    link_expired: expired,\n    link_status: expired ? 'expired_or_missing_create_new' : 'valid_use_same',\n    payment_link_expires_at_readable: expires && !isNaN(expires.getTime()) ? expires.toISOString() : null,\n  }\n}];"
+      },
+      "id": "aa502672-6c2f-4ddd-b6b0-a1a4f1ab8446",
+      "name": "🧭 Check Payment Link Expiry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6336,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.link_expired }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8a72acda-efe4-4163-b6e1-1e6b8d464a91",
+      "name": "🔀 Link Expired?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6576,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.mollie.com/v2/payment-links",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.MOLLIE_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (() => { const base = String($env.WEBHOOK_URL || 'https://n8n.moodmee.nl/').replace(/\\/+$/, ''); return { description: 'Reminder invoice #' + $json.invoice_number + ' - ' + ($json.customer_name || ''), amount: { currency: $json.currency || 'EUR', value: Number($json.total || 0).toFixed(2) }, webhookUrl: $env.MOLLIE_WEBHOOK_URL || (base + '/webhook/mollie-payment-status'), expiresAt: $now.plus({ days: 90 }).toISO(), reusable: false }; })() }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "2eab6604-42d9-4e86-aac1-64b141fecb87",
+      "name": "💳 Mollie: Create New Payment Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6816,
+        160
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('🧭 Check Payment Link Expiry').first().json;\nconst raw = $input.first()?.json || {};\nconst errorText = raw.error?.message || raw.error || raw.message || raw.description || '';\nfunction normalizeResponse(value){let resp=value||{};if(typeof resp==='string'){try{return JSON.parse(resp)}catch(e){return {raw:resp}}}if(typeof resp.body==='string'){try{return JSON.parse(resp.body)}catch(e){return resp}}if(resp.body&&typeof resp.body==='object')return resp.body;if(typeof resp.data==='string'){try{return JSON.parse(resp.data)}catch(e){return resp}}if(resp.data&&typeof resp.data==='object')return resp.data;return resp;}\nfunction href(v){if(!v)return null;if(typeof v==='string')return v;if(typeof v.href==='string')return v.href;return null;}\nfunction findPaymentLink(resp){const links=resp?._links||{};const direct=[href(links.checkout),href(links.paymentLink),href(links.paymentlink),href(links.payOnline),href(resp?.paymentLink),href(resp?.paymentlink),href(resp?.checkout),resp?.url,resp?.paymentUrl,resp?.payment_url,resp?.checkoutUrl,resp?.checkout_url].filter(Boolean);const seen=new Set();function walk(x){if(!x||seen.has(x))return[];if(typeof x==='object')seen.add(x);if(typeof x==='string')return[x];if(Array.isArray(x))return x.flatMap(walk);if(typeof x==='object')return Object.values(x).flatMap(walk);return[];}const recursive=walk(resp).filter(s=>/^https?:\\/\\//i.test(String(s))&&/mollie/i.test(String(s))&&!/api\\.mollie\\.com/i.test(String(s))&&/(checkout|payment|pay)/i.test(String(s)));return [...direct,...recursive].find(Boolean)||null;}\n\n// v9: the audit row is written in the same statement as the change; actor and details are\n// query parameters ($n), never SQL text.\nlet __p = {};\ntry { __p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst __legacyActor = (() => { const uid = String(__p.callback_from_user_id ?? '').trim(); return uid ? 'telegram:' + uid : (String(__p.callback_chat_id ?? '').trim() ? 'telegram' : 'crm'); })();\nconst __actor = String(__p.event_actor || __legacyActor);\nconst mollie=normalizeResponse(raw);const checkout=findPaymentLink(mollie);const newPaymentLinkId=mollie?.id||null;const ok=!errorText&&!!checkout&&!!newPaymentLinkId;\nreturn [{json:{...inv,mollie_create_ok:ok,mollie_create_error:ok?null:String(errorText||'Mollie response did not contain both payment-link id and checkout URL').slice(0,700),mollie_payment_id:newPaymentLinkId,mollie_checkout:checkout,payment_link_created_at:ok?new Date().toISOString():inv.payment_link_created_at,payment_link_expires_at:ok?new Date(Date.now()+90*24*60*60*1000).toISOString():inv.payment_link_expires_at,link_status:ok?'new_link_created':'new_link_failed',replaced_mollie_payment_id:inv.mollie_payment_id||null,event_actor:__actor,event_details_json:ok?JSON.stringify({old_mollie_payment_id:inv.mollie_payment_id||null,old_checkout:inv.mollie_checkout||null,new_mollie_payment_id:newPaymentLinkId}):null}}];"
+      },
+      "id": "a888ea01-6559-4694-b927-42e5bcc9360d",
+      "name": "🧱 Prepare New Payment Link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7056,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH u AS (\n-- v9: p1 invoice number, p2 new Mollie payment-link id, p3 checkout URL, p4 actor, p5 event details.\n  UPDATE invoices\n  SET mollie_payment_id = $2::text, mollie_checkout = $3::text,\n      payment_link_created_at = now(), payment_link_expires_at = now() + interval '90 days'\n  WHERE invoice_number = $1 AND status = 'pending'\n  RETURNING invoice_number, mollie_payment_id, mollie_checkout, payment_link_created_at, payment_link_expires_at\n), ev AS (\n  INSERT INTO invoice_events (invoice_number, event_type, source, actor, details)\n  SELECT u.invoice_number::text, 'payment_link_replaced', 'n8n:reminder-v9', $4::text, $5::jsonb FROM u\n  RETURNING id\n)\nSELECT u.* FROM u;",
+        "options": {
+          "queryReplacement": "={{ [ String($json.invoice_number ?? ''), $json.mollie_payment_id, $json.mollie_checkout, $json.event_actor, $json.event_details_json ] }}"
+        }
+      },
+      "id": "ee8e3ac7-8332-47f6-8dbf-38901d3f71f7",
+      "name": "🗄️ Update New Payment Link",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        7536,
+        160
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('🧱 Prepare New Payment Link').first().json;\nreturn [{ json: inv }];"
+      },
+      "id": "e0b570eb-5cc1-4d30-be19-0f627f049d9d",
+      "name": "🧾 Reminder Email Data (New Link)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8256,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$json, link_status: 'same_link_reused' } }];"
+      },
+      "id": "b7e5fe68-9665-4a44-aa97-61f8b5e1fb0c",
+      "name": "🧾 Reminder Email Data (Same Link)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6816,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.drive_file_id }}",
+          "mode": "id"
+        },
+        "options": {
+          "binaryPropertyName": "data",
+          "fileName": "={{ 'Invoice-' + $json.invoice_number + '.pdf' }}"
+        }
+      },
+      "id": "48de6b53-1c07-4084-a242-901a9daa2569",
+      "name": "☁️ Drive: Download Reminder Attachment",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        8496,
+        288
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// v8: staged Dutch reminder e-mail (friendly -> firm -> final). All values are HTML-escaped,\n// amounts and dates use Dutch formatting, and an image invoice keeps its real file type.\nconst inv = $json;\nconst bin = $input.first().binary?.data;\nif (!bin) throw new Error('Reminder PDF binary disappeared after download check');\nconst MAX_REMINDERS = (() => { const n = Number(String($env.REMINDER_MAX_CUSTOMER_REMINDERS ?? '').trim()); return Number.isInteger(n) && n >= 1 && n <= 10 ? n : 3; })();\n\nconst mime = String(bin.mimeType || '').toLowerCase();\nconst ext = mime.includes('pdf') ? 'pdf' : mime.includes('png') ? 'png' : /jpe?g/.test(mime) ? 'jpg' : mime.includes('webp') ? 'webp' : 'pdf';\nbin.fileName = 'Factuur-' + String(inv.invoice_number || 'factuur').replace(/[^A-Za-z0-9._-]+/g, '-') + '.' + ext;\nif (ext === 'pdf') bin.mimeType = 'application/pdf';\n\nconst h = (v) => String(v ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\nconst currency = (String(inv.currency || 'EUR').trim().toUpperCase()) || 'EUR';\nconst totalNum = Number(inv.total);\nlet amount;\ntry {\n  amount = Number.isFinite(totalNum) ? new Intl.NumberFormat('nl-NL', { style: 'currency', currency }).format(totalNum) : currency + ' ' + String(inv.total ?? '');\n} catch (e) {\n  amount = currency + ' ' + (Number.isFinite(totalNum) ? totalNum.toFixed(2).replace('.', ',') : String(inv.total ?? ''));\n}\nconst m = /^(\\d{4})-(\\d{2})-(\\d{2})/.exec(String(inv.due_date_effective ?? '').trim());\nconst dueText = m ? m[3] + '-' + m[2] + '-' + m[1] : null;\nconst overdue = Number(inv.days_overdue);\nconst overdueText = Number.isFinite(overdue) && overdue > 0 ? overdue + (overdue === 1 ? ' dag' : ' dagen') : null;\n\nconst sentBefore = Number(inv.reminder_count || 0);\nconst number = sentBefore + 1;\nconst stage = number >= MAX_REMINDERS ? 'final' : (number === 1 ? 'friendly' : 'firm');\nconst n = h(inv.invoice_number);\nconst dueLine = dueText ? ' De vervaldatum was ' + h(dueText) + (overdueText ? ' (' + h(overdueText) + ' geleden)' : '') + '.' : '';\nconst texts = {\n  friendly: {\n    subject: 'Herinnering: factuur ' + String(inv.invoice_number) + ' van Plus Tensions',\n    lines: [\n      'Volgens onze administratie staat factuur <strong>' + n + '</strong> van <strong>' + h(amount) + '</strong> nog open.' + dueLine,\n      'Waarschijnlijk is deze factuur aan uw aandacht ontsnapt. Wilt u het bedrag alsnog voldoen? Dat kan eenvoudig met de knop hieronder.',\n    ],\n  },\n  firm: {\n    subject: 'Tweede herinnering: factuur ' + String(inv.invoice_number) + ' van Plus Tensions',\n    lines: [\n      'Ondanks onze eerdere herinnering hebben wij de betaling van factuur <strong>' + n + '</strong> van <strong>' + h(amount) + '</strong> nog niet ontvangen.' + dueLine,\n      'Wij verzoeken u het openstaande bedrag <strong>binnen 7 dagen</strong> te voldoen via de knop hieronder.',\n    ],\n  },\n  final: {\n    subject: 'Laatste herinnering: factuur ' + String(inv.invoice_number) + ' van Plus Tensions',\n    lines: [\n      'Dit is onze <strong>laatste herinnering</strong> voor factuur <strong>' + n + '</strong> van <strong>' + h(amount) + '</strong>.' + dueLine,\n      'Wij verzoeken u het bedrag <strong>binnen 7 dagen</strong> te voldoen. Ontvangen wij de betaling niet, dan dragen wij de factuur over aan onze boekhouder, die contact met u zal opnemen.',\n    ],\n  },\n}[stage];\nconst checkout = String(inv.mollie_checkout || '').trim();\nconst safeCheckout = /^https:\\/\\//i.test(checkout) ? h(checkout) : '';\nconst p = (html, style) => '<p style=\"margin:0 0 16px;font-size:15px;line-height:1.6;' + (style || '') + '\">' + html + '</p>';\nconst html = [\n  '<!DOCTYPE html>',\n  '<html lang=\"nl\"><head><meta charset=\"UTF-8\"><title>' + h(texts.subject) + '</title></head>',\n  '<body style=\"margin:0;padding:0;background:#f6f7f9;font-family:Arial,Helvetica,sans-serif;color:#222;\">',\n  '<div style=\"max-width:640px;margin:0 auto;padding:28px 18px;\">',\n  '<div style=\"background:#ffffff;border:1px solid #e5e7eb;border-radius:16px;padding:28px;\">',\n  p('Beste ' + h(inv.customer_name || 'klant') + ','),\n  ...texts.lines.map((l) => p(l)),\n  p('De factuur is als bijlage toegevoegd.'),\n  safeCheckout\n    ? '<a href=\"' + safeCheckout + '\" target=\"_blank\" style=\"display:inline-block;text-decoration:none;background:#ff8a1c;color:#ffffff;border-radius:999px;padding:15px 26px;font-size:17px;font-weight:700;line-height:1.2;\">Betaal direct via iDEAL</a>' +\n      '<p style=\"margin:18px 0 0;font-size:13px;line-height:1.6;color:#555;\">Werkt de knop niet? Gebruik dan deze veilige Mollie-betaallink:<br><a href=\"' + safeCheckout + '\" target=\"_blank\" style=\"color:#0b57d0;\">' + safeCheckout + '</a></p>'\n    : '',\n  '<p style=\"margin:20px 0 0;font-size:14px;line-height:1.6;color:#555;\">Heeft u inmiddels betaald? Dan kunt u deze herinnering als niet verzonden beschouwen.</p>',\n  '<p style=\"margin:24px 0 0;font-size:15px;line-height:1.6;\">Met vriendelijke groet,<br><strong>Plus Tensions</strong><br>Hanoidreef 124<br>3564 HP Utrecht<br>Tel: 0031624444693</p>',\n  '</div></div></body></html>',\n].join('\\n');\n\nreturn [{ json: { ...inv, reminder_number: number, reminder_stage: stage, email_subject: texts.subject, email_html: html }, binary: { data: bin } }];"
+      },
+      "id": "00050136-cb4a-4656-b660-fe140e738b71",
+      "name": "📎 Prepare Reminder PDF Attachment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9216,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "Plus Tensions <info@plustensions.nl>",
+        "toEmail": "={{ $json.customer_email }}",
+        "subject": "={{ $json.email_subject }}",
+        "html": "={{ $json.email_html }}",
+        "options": {
+          "appendAttribution": false,
+          "attachments": "data"
+        }
+      },
+      "id": "fe5bf19c-6fbb-40c1-8772-512570357653",
+      "name": "📧 SMTP: Send Customer Reminder",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        9456,
+        288
+      ],
+      "webhookId": "bf3ebd69-d6cf-4321-88e3-a583be9cda8a",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "smtp": {
+          "id": "nMNK3yxF7E15SiHc",
+          "name": "SMTP account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "let inv = null;\ntry { inv = $('📎 Prepare Reminder PDF Attachment').first().json; } catch (e) {}\nif (!inv || !inv.invoice_number) inv = $json;\n\n// v9: the audit row is written in the same statement as the change; actor and details are\n// query parameters ($n), never SQL text.\nlet __p = {};\ntry { __p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst __legacyActor = (() => { const uid = String(__p.callback_from_user_id ?? '').trim(); return uid ? 'telegram:' + uid : (String(__p.callback_chat_id ?? '').trim() ? 'telegram' : 'crm'); })();\nconst __actor = String(__p.event_actor || __legacyActor);\n\n// v9: values for the static \"Update Reminder Sent\" statement (no SQL text here).\nreturn [{ json: {\n  ...inv,\n  invoice_number: inv.invoice_number,\n  customer_name: inv.customer_name,\n  customer_email: inv.customer_email,\n  total: inv.total,\n  currency: inv.currency || 'EUR',\n  mollie_checkout: inv.mollie_checkout,\n  link_status: inv.link_status || (inv.mollie_checkout ? 'available' : 'missing'),\n  payment_link_expires_at: inv.payment_link_expires_at || null,\n  event_actor: __actor,\n  event_details_json: JSON.stringify({ stage: inv.reminder_stage || null, link_status: inv.link_status || null, email: inv.customer_email || null, mollie_payment_id: inv.mollie_payment_id || null }),\n}}];"
+      },
+      "id": "53fb8900-5ce5-4d28-b47a-481f2d02c42b",
+      "name": "🧱 Build Resend Update SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10176,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH u AS (\n-- v9: p1 invoice number, p2 actor, p3 event details (reminder_count is added from the updated row).\n  UPDATE invoices\n  SET reminder_count = COALESCE(reminder_count, 0) + 1,\n      reminder_send_started_at = NULL,\n      last_customer_reminder_at = now(),\n      next_admin_reminder_at = (date_trunc('day', now() AT TIME ZONE 'Europe/Amsterdam') + interval '7 days') AT TIME ZONE 'Europe/Amsterdam'\n  WHERE invoice_number = $1 AND status = 'pending'\n  RETURNING invoice_number, reminder_count, last_customer_reminder_at, next_admin_reminder_at\n), ev AS (\n  INSERT INTO invoice_events (invoice_number, event_type, source, actor, details)\n  SELECT u.invoice_number::text, 'reminder_sent', 'n8n:reminder-v9', $2::text,\n         $3::jsonb || jsonb_build_object('reminder_count', u.reminder_count)\n  FROM u\n  RETURNING id\n)\nSELECT u.* FROM u;",
+        "options": {
+          "queryReplacement": "={{ [ String($json.invoice_number ?? ''), $json.event_actor, $json.event_details_json ] }}"
+        }
+      },
+      "id": "fadece8b-4029-496e-a229-a04e40c5cccf",
+      "name": "🗄️ Update Reminder Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        10416,
+        208
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "22b689b9-9354-4735-a18a-74de4cb23c29",
+      "name": "📲 Telegram: Reminder Sent",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        11376,
+        176
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "snooze",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1307bec-8e7f-4ed1-b9fd-5d5b8cbf3fdc",
+      "name": "⏰ Action = Snooze?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5104,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $json;\n// v9: the audit row is written in the same statement as the change; actor and details are\n// query parameters ($n), never SQL text.\nlet __p = {};\ntry { __p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst __legacyActor = (() => { const uid = String(__p.callback_from_user_id ?? '').trim(); return uid ? 'telegram:' + uid : (String(__p.callback_chat_id ?? '').trim() ? 'telegram' : 'crm'); })();\nconst __actor = String(__p.event_actor || __legacyActor);\n\n// v9: values for the static \"Snooze One Week\" statement (no SQL text here).\nreturn [{ json: {\n  ...inv,\n  invoice_number: inv.invoice_number,\n  customer_name: inv.customer_name,\n  customer_email: inv.customer_email,\n  total: inv.total,\n  currency: inv.currency || 'EUR',\n  event_actor: __actor,\n  event_details_json: '{}',\n}}];"
+      },
+      "id": "cc28ebc7-0431-4c33-a1c8-366454f35bf5",
+      "name": "🧱 Build Snooze SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5376,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH u AS (\n-- v9: p1 invoice number, p2 actor, p3 event details.\n  UPDATE invoices\n  SET next_admin_reminder_at = (date_trunc('day', now() AT TIME ZONE 'Europe/Amsterdam') + interval '7 days') AT TIME ZONE 'Europe/Amsterdam'\n  WHERE invoice_number = $1 AND status = 'pending'\n  RETURNING invoice_number, next_admin_reminder_at\n), ev AS (\n  INSERT INTO invoice_events (invoice_number, event_type, source, actor, details)\n  SELECT u.invoice_number::text, 'snoozed', 'n8n:reminder-v9', $2::text,\n         $3::jsonb || jsonb_build_object('next_admin_reminder_at', u.next_admin_reminder_at)\n  FROM u\n  RETURNING id\n)\nSELECT u.* FROM u;",
+        "options": {
+          "queryReplacement": "={{ [ String($json.invoice_number ?? ''), $json.event_actor, $json.event_details_json ] }}"
+        }
+      },
+      "id": "a7461365-9864-40cc-863d-09d6bd97d527",
+      "name": "🗄️ Snooze One Week",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        5616,
+        576
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "9f1c621a-ea7f-4b4e-86b6-7b35b96611b9",
+      "name": "📲 Telegram: Snoozed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        6576,
+        512
+      ],
+      "webhookId": "8ce15033-816b-499b-86ea-ebb4fb69103e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "paid",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "039befb4-5c7b-4e0c-b5d2-9dc9be4f10ba",
+      "name": "✅ Action = Paid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5376,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $json;\n// v9: the audit row is written in the same statement as the change; actor and details are\n// query parameters ($n), never SQL text.\nlet __p = {};\ntry { __p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst __legacyActor = (() => { const uid = String(__p.callback_from_user_id ?? '').trim(); return uid ? 'telegram:' + uid : (String(__p.callback_chat_id ?? '').trim() ? 'telegram' : 'crm'); })();\nconst __actor = String(__p.event_actor || __legacyActor);\n\n// v9: paid details from the request (validated in \"Parse Reminder Action\"):\n//   paid_date 'YYYY-MM-DD' -> paid_at = that day 12:00 Europe/Amsterdam (else now()),\n//   payment_method = given or 'other', payment_note = given or NULL.\nconst paidDate = __p.req_paid_at || null;\nconst paymentMethod = __p.req_payment_method || 'other';\nconst paymentNote = __p.req_payment_note || null;\nreturn [{ json: {\n  ...inv,\n  paid_date: paidDate,\n  payment_method: paymentMethod,\n  payment_note: paymentNote,\n  event_actor: __actor,\n  event_details_json: JSON.stringify({ reminder_count: inv.reminder_count ?? null, paid_date: paidDate }),\n}}];"
+      },
+      "id": "3461e52e-e17c-4375-af82-85a3beda6463",
+      "name": "🧱 Build Manual Paid SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5616,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH u AS (\n-- v9: p1 invoice number, p2 actor, p3 event details, p4 paid date (YYYY-MM-DD or NULL),\n-- p5 payment method, p6 payment note. The event gets paid_at / payment_method / payment_note from the row.\n  UPDATE invoices\n  SET status = 'paid',\n      paid_at = COALESCE(($4::date + time '12:00') AT TIME ZONE 'Europe/Amsterdam', now()),\n      payment_method = $5::text,\n      payment_note = $6::text,\n      next_admin_reminder_at = NULL,\n      reminder_action_token = NULL,\n      reminder_action_token_expires_at = NULL,\n      payment_link_expires_at = now()\n  WHERE invoice_number = $1 AND status = 'pending'\n  RETURNING invoice_number, status, paid_at, payment_method, payment_note\n), ev AS (\n  INSERT INTO invoice_events (invoice_number, event_type, source, actor, details)\n  SELECT u.invoice_number::text, 'marked_paid_manually', 'n8n:reminder-v9', $2::text,\n         $3::jsonb || jsonb_build_object('paid_at', u.paid_at, 'payment_method', u.payment_method, 'payment_note', u.payment_note)\n  FROM u\n  RETURNING id\n)\nSELECT u.* FROM u;",
+        "options": {
+          "queryReplacement": "={{ [ String($json.invoice_number ?? ''), $json.event_actor, $json.event_details_json, $json.paid_date ?? null, $json.payment_method || 'other', $json.payment_note ?? null ] }}"
+        }
+      },
+      "id": "eab4c441-78a0-493f-afbc-d4d79befd6c6",
+      "name": "🗄️ Mark Paid Manually",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        5856,
+        800
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "8dce330f-d1c3-47c8-a2a1-0d317ad079b2",
+      "name": "📲 Telegram: Marked Paid",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        7536,
+        736
+      ],
+      "webhookId": "5d2d48b1-3628-4bce-8964-c0c065c3fb3b",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "has-drive-file-id",
+              "leftValue": "={{ !!$json.drive_file_id }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dda53d36-8107-40c6-a008-f9a39bbb3c4a",
+      "name": "🧪 Has Reminder PDF?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5856,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nconst chatId = String(inv.telegram_submitter_chat_id || inv.callback_chat_id || inv.telegram_admin_chat_id || $env.ADMIN_CHAT_ID || '').trim();\nif (!chatId) return [];\nconst text = ['⚠️ مش هينفع أبعت reminder للعميل لأن الفاتورة مفيهاش PDF محفوظ.','', 'Invoice #' + (inv.invoice_number || '—'), 'Customer: ' + (inv.customer_name || '—'), 'Email: ' + (inv.customer_email || '—'), 'Amount: ' + (inv.currency || 'EUR') + ' ' + (inv.total || '—'), '', 'ارفع/صلّح PDF الفاتورة من الفلو الأساسي وبعدها استخدم أحدث Reminder prompt.'].join('\\n');\nreturn [{json:{...inv,telegram_chat_id:chatId,telegram_text:text}}];"
+      },
+      "id": "e6421451-b548-4aed-92fe-75d7953c7049",
+      "name": "📣 Build Missing PDF Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4464,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "7cac5786-9348-4158-9d12-b530af600329",
+      "name": "⚠️ Telegram: Missing Reminder PDF",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        4720,
+        480
+      ],
+      "webhookId": "af6ee183-2131-4757-8897-b218c5f6cd26",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$input.first().json;const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];const total=[inv.currency||'EUR',inv.total||'—'].join(' ');const text=['✅ Reminder email sent','', 'Invoice: #'+(inv.invoice_number||'—'),'Customer: '+(inv.customer_name||'—'),'Email: '+(inv.customer_email||'—'),'Amount: '+total,'Payment link: '+(inv.link_status||'available'),(() => { const MAX = (() => { const n = Number(String($env.REMINDER_MAX_CUSTOMER_REMINDERS ?? '').trim()); return Number.isInteger(n) && n >= 1 && n <= 10 ? n : 3; })(); const after = Number(inv.reminder_count_after); return Number.isFinite(after) && after >= MAX ? '📒 This was the FINAL reminder (' + after + '/' + MAX + '). No more prompts: the invoice is now on the CRM accountant list.' : 'Reminders sent: ' + (Number.isFinite(after) ? after : '?') + '/' + MAX + '. Next reminder decision: in 7 days'; })()].join('\\n');return[{json:{...inv,telegram_chat_id:chatId,telegram_text:text}}];"
+      },
+      "id": "4f2e6734-1604-4513-9668-beba0bd84422",
+      "name": "📣 Build Reminder Sent Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11136,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$input.first().json;const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];return[{json:{...inv,telegram_chat_id:chatId,telegram_text:['⏰ Reminder snoozed for 7 days','', 'Invoice: #'+(inv.invoice_number||'—'),'Customer: '+(inv.customer_name||'—'),'Amount: '+(inv.currency||'EUR')+' '+(inv.total||'—')].join('\\n')}}];"
+      },
+      "id": "316527e5-0e31-4cc5-b782-9b24c4b7b880",
+      "name": "📣 Build Snoozed Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6336,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$input.first().json;const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];return[{json:{...inv,telegram_chat_id:chatId,telegram_text:['✅ Invoice marked as paid manually','', 'Invoice: #'+(inv.invoice_number||'—'),'Customer: '+(inv.customer_name||'—'),'Amount: '+(inv.currency||'EUR')+' '+(inv.total||'—'),inv.mollie_archive_failed?'⚠️ Invoice is PAID in CRM, but Mollie link archive failed; check Mollie manually.':'🔒 Mollie link archived/disabled when present.'].join('\\n')}}];"
+      },
+      "id": "b5788039-18a7-4b4a-80c2-44c9f76f17de",
+      "name": "📣 Build Marked Paid Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7296,
+        736
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const current = $input.first()?.json || {};\nconst rec = $('📎 Prepare Reminder PDF Attachment').first().json;\nconst errorText = current.error?.message || current.error || current.message || current.description || '';\nif (errorText) {\n  return [{ json: { ...rec, ok: false, email_failed: true, email_error: String(errorText).slice(0, 700) } }];\n}\nreturn [{ json: { ...rec, ok: true } }];"
+      },
+      "id": "b4baf8ee-b0dd-401f-8d28-fe976323f9aa",
+      "name": "🧪 Check Reminder Email Send Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9696,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "75d30a27-d129-4356-8beb-755ca8790190",
+      "name": "✅ Reminder Email Sent OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        9936,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$input.first().json;const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];const text=['❌ Reminder email failed','', 'Invoice: #'+(inv.invoice_number||'—'),'Customer: '+(inv.customer_name||'—'),'Email: '+(inv.customer_email||'—'),'','Error:',inv.email_error||'Unknown SMTP error','','reminder_count was NOT increased. Use the next fresh Reminder prompt to retry.'].join('\\n');return[{json:{...inv,telegram_chat_id:chatId,telegram_text:text}}];"
+      },
+      "id": "ce20d7aa-238d-4717-b797-9a0c950660ec",
+      "name": "📣 Build Reminder Email Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7232,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "63329be2-e58a-4d50-bcb3-44a9ae326f61",
+      "name": "❌ Telegram: Reminder Email Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        7472,
+        480
+      ],
+      "webhookId": "5b01a939-3f00-4c72-b011-dc31715d680f",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.mollie_payment_id }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6e5dcaa0-bdc8-428c-bb09-02fcac442e8e",
+      "name": "🔗 Has Mollie Link To Archive?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6576,
+        736
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://api.mollie.com/v2/payment-links/' + $json.mollie_payment_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.MOLLIE_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { archived: true } }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "2fe8aee3-f0af-4a45-ae81-54ce031afaae",
+      "name": "💳 Mollie: Archive Paid Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6816,
+        672
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$('🧪 Check Manual Paid DB Result').first().json;const cur=$input.first()?.json||{};const err=cur.error?.message||cur.error||cur.message||cur.description||'';return[{json:{...inv,mollie_archive_failed:!!err,mollie_archive_error:err?String(err).slice(0,500):null}}];"
+      },
+      "id": "38037cb3-436d-4d89-856a-7573211f0fd1",
+      "name": "🧾 Restore Paid Action Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7056,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('🧩 Build Telegram Reminder Message').item.json;\nconst cur = $input.first()?.json || {};\nconst err = cur.error?.message || cur.error || cur.message || cur.description || '';\nconst returnedInvoice = String(cur.invoice_number || '');\nreturn [{ json: { ...inv, prompt_arm_ok: !err && returnedInvoice === String(inv.invoice_number), prompt_arm_error: err ? String(err).slice(0,700) : (!returnedInvoice ? 'Prompt token update returned no invoice row' : null) } }];"
+      },
+      "id": "a1b4ba49-6ecd-4311-b65d-06a7027c9427",
+      "name": "🧪 Check Prompt Arm Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4176,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.prompt_arm_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0fe6808b-4df1-4103-b3e2-125a7b105ce7",
+      "name": "✅ Prompt Armed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4416,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('🧪 Check Prompt Arm Result').item.json;\nconst cur = $input.first()?.json || {};\nconst err = cur.error?.message || cur.error || cur.message || cur.description || '';\nconst ok = !err && (cur.ok === true || !!cur.result?.message_id || !!cur.message_id);\nreturn [{ json: { ...inv, prompt_send_ok: ok, prompt_send_error: ok ? null : String(err || 'Telegram sendMessage did not return ok=true').slice(0,700) } }];"
+      },
+      "id": "5a6b1ae7-4d6b-4e14-8eeb-e27390d7a0bc",
+      "name": "🧪 Check Reminder Prompt Send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4864,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.prompt_send_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c477be08-7002-4f03-bd90-15b453aeb744",
+      "name": "✅ Reminder Prompt Sent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5088,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE invoices\n-- v9: p1 = invoice number, p2 = the token of the prompt that could not be sent.\nSET next_admin_reminder_at = now(), reminder_action_token = NULL, reminder_action_token_expires_at = NULL\nWHERE invoice_number = $1 AND reminder_action_token = $2::text;\nSELECT $1::text AS invoice_number;",
+        "options": {
+          "queryReplacement": "={{ [ String($json.invoice_number || ''), String($json.reminder_action_token || '') ] }}"
+        }
+      },
+      "id": "207354c7-e214-4247-8568-2d923c212468",
+      "name": "🗄️ Reset Failed Prompt Arm",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        5328,
+        16
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nconst chatId = String($env.ADMIN_CHAT_ID || inv.telegram_admin_chat_id || '').trim();\nif (!chatId) return [];\nreturn [{ json: { telegram_chat_id: chatId, telegram_text: ['❌ Reminder prompt could not be armed in DB','', 'Invoice: #' + (inv.invoice_number || '—'), 'Customer: ' + (inv.customer_name || '—'), 'Error: ' + (inv.prompt_arm_error || 'Unknown DB error'), '', 'No Telegram action prompt was sent.'].join('\\n') } }];"
+      },
+      "id": "801959d4-90bc-40c8-b03a-8ce461e28f3b",
+      "name": "📣 Build Prompt Arm Failure Admin",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4640,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('🧪 Check Reminder Prompt Send').item.json;\nconst chatId = String($env.ADMIN_CHAT_ID || inv.telegram_admin_chat_id || '').trim();\nif (!chatId) return [];\nreturn [{ json: { telegram_chat_id: chatId, telegram_text: ['❌ Could not send reminder prompt to original submitter','', 'Invoice: #' + (inv.invoice_number || '—'), 'Customer: ' + (inv.customer_name || '—'), 'Submitter chat: ' + (inv.telegram_submitter_chat_id || 'missing'), 'Error: ' + (inv.prompt_send_error || 'Unknown Telegram error'), '', 'The action token was cleared so the invoice can be prompted again.'].join('\\n') } }];"
+      },
+      "id": "e9ca3382-c200-4523-91d3-8dd479f9f1ce",
+      "name": "📣 Build Prompt Send Failure Admin",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5568,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "9ad02af5-699b-4026-aa9e-cd2db0767522",
+      "name": "❌ Telegram: Prompt Arm Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        4880,
+        48
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "8ed37595-a287-4c1b-bfe0-08a798d057c1",
+      "name": "❌ Telegram: Prompt Send Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        5808,
+        16
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// v9: values for the static claim statement in \"Claim Reminder Action Token\" (no SQL text here).\n// Resend also needs: fewer than REMINDER_MAX_CUSTOMER_REMINDERS reminders, and no other Resend\n// started in the last 10 minutes (reminder_send_started_at).\nconst inv = $json;\nconst isResend = String(inv.action || '').toLowerCase() === 'resend';\nreturn [{ json: {\n  ...inv,\n  claim_invoice_number: String(inv.invoice_number || ''),\n  claim_token: String(inv.action_token || ''),\n  claim_is_resend: isResend,\n  claim_max_reminders: (() => { const n = Number(String($env.REMINDER_MAX_CUSTOMER_REMINDERS ?? '').trim()); return Number.isInteger(n) && n >= 1 && n <= 10 ? n : 3; })(),\n} }];"
+      },
+      "id": "75aac639-374d-4fc2-842a-06bee1704703",
+      "name": "🧱 Build Claim Reminder Action SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4160,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH claimed AS (\n-- v9: p1 invoice number, p2 action token, p3 is resend, p4 max customer reminders.\n-- Refuses to run before migration 002_phase3 (v9 writes payment_method).\n  UPDATE invoices\n  SET reminder_action_token = NULL,\n      reminder_action_token_expires_at = NULL,\n      reminder_send_started_at = CASE WHEN $3::boolean THEN now() ELSE reminder_send_started_at END\n  WHERE invoice_number = $1\n    AND status = 'pending'\n    AND reminder_action_token = $2::text\n    AND reminder_action_token_expires_at > now()\n    AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '002_phase3')\n    AND (NOT $3::boolean OR (\n      COALESCE(reminder_count, 0) < $4::int\n      AND (reminder_send_started_at IS NULL OR reminder_send_started_at < now() - interval '10 minutes')\n    ))\n  RETURNING invoice_number\n)\nSELECT EXISTS(SELECT 1 FROM claimed) AS action_claimed,\n  (SELECT reminder_count FROM invoices WHERE invoice_number = $1 LIMIT 1) AS live_reminder_count,\n  COALESCE((SELECT reminder_send_started_at > now() - interval '10 minutes' FROM invoices WHERE invoice_number = $1 LIMIT 1), false) AS resend_in_progress;",
+        "options": {
+          "queryReplacement": "={{ [ $json.claim_invoice_number, $json.claim_token, $json.claim_is_resend === true, $json.claim_max_reminders ] }}"
+        }
+      },
+      "id": "b4cd4740-11e2-404f-9dac-59dee55fbc81",
+      "name": "🗄️ Claim Reminder Action Token",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        4400,
+        496
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('🧱 Build Claim Reminder Action SQL').first().json;\nconst cur = $input.first()?.json || {};\nconst err = cur.error?.message || cur.error || cur.message || cur.description || '';\nconst claimed = cur.action_claimed === true && !err;\nconst __liveCount = Number(cur.live_reminder_count ?? inv.reminder_count ?? 0) || 0;\nlet reason = null;\nif (!inv.invoice_found) reason = 'invoice_not_found';\nelse if (inv.schema_002_ready === false) reason = 'db_migration_002_missing';\nelse if (String(inv.status || '').toLowerCase() !== 'pending') reason = 'invoice_not_pending_' + String(inv.status || 'unknown');\nelse if (!String(inv.action_token || '').trim()) reason = 'old_button_without_action_token';\nelse if (String(inv.stored_action_token || '') !== String(inv.action_token || '')) reason = 'stale_or_already_used_button';\nelse if (!inv.reminder_action_token_expires_at || new Date(inv.reminder_action_token_expires_at).getTime() <= Date.now()) reason = 'action_button_expired';\nelse if (String(inv.action || '').toLowerCase() === 'resend' && __liveCount >= (() => { const n = Number(String($env.REMINDER_MAX_CUSTOMER_REMINDERS ?? '').trim()); return Number.isInteger(n) && n >= 1 && n <= 10 ? n : 3; })()) reason = 'max_reminders_reached';\nelse if (String(inv.action || '').toLowerCase() === 'resend' && !claimed && cur.resend_in_progress === true) reason = 'resend_in_progress';\nelse if (err) reason = 'claim_db_error: ' + String(err).slice(0,300);\nelse if (!claimed) reason = 'action_already_claimed_by_another_execution';\nreturn [{ json: { ...inv, action_claimed: claimed && !reason, action_block_reason: reason, live_reminder_count: __liveCount } }];"
+      },
+      "id": "b2410192-8db7-4459-94ee-cb01332a7e2d",
+      "name": "🧪 Restore Claimed Reminder Action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4640,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.action_claimed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "efca603c-8297-4345-8839-649b4419999a",
+      "name": "✅ Reminder Action Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4864,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nconst chatId = String(inv.telegram_submitter_chat_id || inv.callback_chat_id || inv.telegram_admin_chat_id || $env.ADMIN_CHAT_ID || '').trim();\nif (!chatId) return [];\nlet explanation = 'This reminder button is old, expired, or already used.';\nif (String(inv.action_block_reason || '').startsWith('invoice_not_pending_')) explanation = 'The invoice is no longer pending. No email/payment-link action was performed.';\nif (inv.action_block_reason === 'max_reminders_reached') explanation = 'This invoice already got ' + (Number(inv.live_reminder_count ?? inv.reminder_count) || 0) + ' reminders. No more reminders are sent: hand it to the accountant (CRM: Accountant follow-up).' + ' Use the CRM for Snooze or Mark paid.';\nif (inv.action_block_reason === 'resend_in_progress') explanation = 'A Resend for this invoice started less than 10 minutes ago: it is still being sent, or it failed. Nothing was done now, so the customer does not get two e-mails. Check the invoice and try again after 10 minutes.';\nif (inv.action_block_reason === 'db_migration_002_missing') explanation = 'The database is not migrated yet (002_phase3). Run the n8n workflow \"DB Migrations v2\" first. Nothing was changed.';\nif (inv.action_block_reason === 'invoice_not_found') explanation = 'The invoice no longer exists in the invoices table.';\nreturn [{ json: { telegram_chat_id: chatId, telegram_text: ['⚠️ Reminder action blocked','', 'Invoice: #' + (inv.invoice_number || '—'), 'Reason: ' + (inv.action_block_reason || 'unknown'), explanation, '', (inv.action_block_reason === 'max_reminders_reached' ? 'التأجيل أو Mark paid: من الـ CRM.' : inv.action_block_reason === 'resend_in_progress' ? 'استنى شوية وبص على الـ CRM.' : 'استخدم أحدث رسالة Reminder لو محتاج تعمل إجراء جديد.')].join('\\n') } }];"
+      },
+      "id": "ec02b019-7000-494c-9ca6-2abc3efc5451",
+      "name": "📣 Build Blocked Reminder Action Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5088,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "b67ea897-3b4a-41ce-8328-1524361dcc97",
+      "name": "⚠️ Telegram: Reminder Action Blocked",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        5344,
+        672
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $json;\nconst email = String(inv.customer_email || '').trim().toLowerCase();\nconst syntactic = /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email);\n// v8: lists from $env (comma separated); defaults keep the v7 behaviour.\nconst list = (v, d) => String(v ?? '').trim() ? String(v).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : d;\nconst supplierDomains = list($env.SUPPLIER_EMAIL_DOMAINS, []).concat(['plustensions.nl']);\nconst domain = email.split('@')[1] || '';\nconst supplier = supplierDomains.some((d) => domain === d.replace(/^@/, '') || domain.endsWith('.' + d.replace(/^@/, '')));\nconst excluded = list($env.REMINDER_EXCLUDED_EMAILS, ['facturen@salonmaher.nl']).includes(email);\nreturn [{ json: { ...inv, reminder_email_valid: syntactic && !supplier && !excluded, reminder_email_error: !syntactic ? 'missing_or_invalid_customer_email' : (supplier ? 'supplier_email_cannot_be_customer_email' : (excluded ? 'excluded_customer_email' : null)) } }];"
+      },
+      "id": "4aeb8981-a24c-4b1f-8277-28e5fcda4df6",
+      "name": "🧪 Validate Reminder Customer Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5376,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.reminder_email_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "33687441-072d-49f6-8fe3-8dbccfc33b61",
+      "name": "✅ Valid Reminder Customer Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5616,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nif (inv.reminder_email_error === 'excluded_customer_email') return [];\nconst chatId = String(inv.telegram_submitter_chat_id || inv.callback_chat_id || inv.telegram_admin_chat_id || $env.ADMIN_CHAT_ID || '').trim();\nif (!chatId) return [];\nreturn [{json:{...inv,telegram_chat_id:chatId,telegram_text:['⚠️ Reminder not sent: customer email is missing/invalid','', 'Invoice: #' + (inv.invoice_number || '—'), 'Customer: ' + (inv.customer_name || '—'), 'Email: ' + (inv.customer_email || '—'), 'Reason: ' + (inv.reminder_email_error || 'invalid email'), '', (String(inv.customer_email || '').trim() ? 'صلّح إيميل العميل في الـCRM وبعدها استنى أحدث Reminder prompt.' : 'الفاتورة دي اتحفظت من غير إيميل، فمينفعش يتبعت تذكير للعميل. الزراير القديمة اتلغت؛ هتوصلك رسالة جديدة فيها دفع خلاص و لسه في التشغيل اليومي الجاي (15:31).')].join('\\n')}}];"
+      },
+      "id": "69bffdd6-0525-419f-b5df-9f276d6b12bc",
+      "name": "📣 Build Missing Email Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5856,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "0d7eed12-beb3-444b-88e1-f6dbfbe2a865",
+      "name": "⚠️ Telegram: Missing Reminder Email",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        6096,
+        464
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mollie_create_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "291827ce-3bed-422c-9431-b224f6f92519",
+      "name": "✅ New Mollie Link Created?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7296,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$input.first().json;const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];return[{json:{...inv,telegram_chat_id:chatId,telegram_text:['❌ Mollie payment link could not be prepared','', 'Invoice: #' + (inv.invoice_number||'—'),'Customer: '+(inv.customer_name||'—'),'Error: '+(inv.mollie_create_error||'Unknown Mollie error'),'','No customer reminder email was sent.'].join('\\n')}}];"
+      },
+      "id": "26eb60db-3d17-4c61-bdeb-7db94dc42f1c",
+      "name": "📣 Build Mollie Reminder Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7536,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "68147ccc-b5b1-4607-a1eb-91bf72ad6e11",
+      "name": "❌ Telegram: Mollie Reminder Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        7776,
+        16
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$('🧱 Prepare New Payment Link').first().json;const cur=$input.first()?.json||{};const err=cur.error?.message||cur.error||cur.message||cur.description||'';const ok=!err&&String(cur.invoice_number||'')===String(inv.invoice_number||'');return[{json:{...inv,new_link_db_ok:ok,new_link_db_error:ok?null:String(err||'DB update returned no invoice row').slice(0,700)}}];"
+      },
+      "id": "8c2f36ab-5a22-40fe-8dbd-3b430498ef24",
+      "name": "🧪 Check New Mollie Link DB Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7776,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.new_link_db_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cf8f4d7d-74f7-4896-b2fa-baaebb4ac39b",
+      "name": "✅ New Link Saved To DB?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        8016,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://api.mollie.com/v2/payment-links/' + $('🧱 Prepare New Payment Link').first().json.mollie_payment_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.MOLLIE_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { archived: true } }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "05b461c5-8643-4c54-917d-8b47338e721c",
+      "name": "💳 Mollie: Archive Orphan New Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        8256,
+        16
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$('🧪 Check New Mollie Link DB Update').first().json;const cur=$input.first()?.json||{};const archErr=cur.error?.message||cur.error||cur.message||cur.description||'';const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];return[{json:{telegram_chat_id:chatId,telegram_text:['❌ Critical: Mollie link was created but could not be saved in CRM','', 'Invoice: #' + (inv.invoice_number||'—'),'New link ID: '+(inv.mollie_payment_id||'—'),'DB error: '+(inv.new_link_db_error||'Unknown DB error'), archErr?'⚠️ Automatic archive of the orphan link also failed: '+String(archErr).slice(0,300):'✅ The orphan link was archived automatically.','','No customer reminder email was sent.'].join('\\n')}}];"
+      },
+      "id": "646c6d15-3228-479f-8108-3e41393332b7",
+      "name": "📣 Build New Link DB Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8496,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "3b817a83-8eee-4642-a3af-acdd687869d1",
+      "name": "❌ Telegram: New Link DB Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        8736,
+        16
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "let inv=null;try{inv=$('🧾 Reminder Email Data (New Link)').first().json}catch(e){}if(!inv||!inv.invoice_number){try{inv=$('🧾 Reminder Email Data (Same Link)').first().json}catch(e){}}if(!inv||!inv.invoice_number)inv=$json;const cur=$input.first();const err=cur?.json?.error?.message||cur?.json?.error||cur?.json?.message||cur?.json?.description||'';const bin=cur?.binary?.data;const ok=!err&&!!bin;return[{json:{...inv,pdf_download_ok:ok,pdf_download_error:ok?null:String(err||'Google Drive returned no binary PDF').slice(0,700)},binary:ok?{data:bin}:undefined}];"
+      },
+      "id": "330030dd-10c8-471c-b9e9-eac7891c107a",
+      "name": "🧪 Check Reminder PDF Download",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8736,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.pdf_download_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5b7b2aa4-0204-49cd-85bd-955b33b7c788",
+      "name": "✅ Reminder PDF Downloaded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        8976,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$input.first().json;const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];return[{json:{telegram_chat_id:chatId,telegram_text:['❌ Could not download the invoice PDF from Google Drive','', 'Invoice: #' + (inv.invoice_number||'—'),'Customer: '+(inv.customer_name||'—'),'Error: '+(inv.pdf_download_error||'Unknown Drive error'),'','No customer reminder email was sent.'].join('\\n')}}];"
+      },
+      "id": "0d7680a1-6517-42b5-b9dc-548e26474197",
+      "name": "📣 Build Reminder PDF Download Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9216,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "1766e990-72fd-4fd0-ad5f-a97a1129501c",
+      "name": "❌ Telegram: Reminder PDF Download Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        9456,
+        464
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$('🧱 Build Resend Update SQL').first().json;const cur=$input.first()?.json||{};const err=cur.error?.message||cur.error||cur.message||cur.description||'';const ok=!err&&String(cur.invoice_number||'')===String(inv.invoice_number||'');return[{json:{...inv,reminder_db_ok:ok,reminder_count_after:ok?Number(cur.reminder_count):null,reminder_db_error:ok?null:String(err||'DB update returned no invoice row').slice(0,700)}}];"
+      },
+      "id": "2f183c7e-89f3-4cd2-b127-443d04366351",
+      "name": "🧪 Check Reminder Sent DB Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10656,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.reminder_db_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "73abfbd3-70ad-4f5b-b968-8fd87c60e68e",
+      "name": "✅ Reminder Sent Saved To DB?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        10896,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$input.first().json;const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];return[{json:{telegram_chat_id:chatId,telegram_text:['❌ CRITICAL: customer reminder email WAS sent, but CRM update failed','', 'Invoice: #' + (inv.invoice_number||'—'),'Customer: '+(inv.customer_name||'—'),'Email: '+(inv.customer_email||'—'),'DB error: '+(inv.reminder_db_error||'Unknown DB error'),'','⚠️ Do not press an old Resend button again until the CRM record is checked.'].join('\\n')}}];"
+      },
+      "id": "c66b1569-79ae-42e3-8e40-b141bbdaf513",
+      "name": "📣 Build Reminder DB Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11136,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "b00efb32-10b0-48cb-a4e6-55b435d99743",
+      "name": "❌ Telegram: Reminder DB Update Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        11376,
+        368
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$('🧱 Build Snooze SQL').first().json;const cur=$input.first()?.json||{};const err=cur.error?.message||cur.error||cur.message||cur.description||'';const ok=!err&&String(cur.invoice_number||'')===String(inv.invoice_number||'');return[{json:{...inv,snooze_db_ok:ok,snooze_db_error:ok?null:String(err||'DB update returned no invoice row').slice(0,700)}}];"
+      },
+      "id": "53234bb9-d53a-47bf-af35-9e7cddfca951",
+      "name": "🧪 Check Snooze DB Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5856,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.snooze_db_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6383c2a2-3672-4fb3-8708-7ac5b245d913",
+      "name": "✅ Snooze Saved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6096,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$input.first().json;const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];return[{json:{telegram_chat_id:chatId,telegram_text:['❌ Could not snooze invoice','', 'Invoice: #'+(inv.invoice_number||'—'),'Error: '+(inv.snooze_db_error||'Unknown DB error'),'','The invoice was not marked as snoozed.'].join('\\n')}}];"
+      },
+      "id": "f6756a79-055e-40fe-a437-44bf21e41084",
+      "name": "📣 Build Snooze DB Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6336,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "cfb8df59-3377-4ed5-baca-ee2305e1b4fa",
+      "name": "❌ Telegram: Snooze Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        6576,
+        640
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$('🧱 Build Manual Paid SQL').first().json;const cur=$input.first()?.json||{};const err=cur.error?.message||cur.error||cur.message||cur.description||'';const ok=!err&&String(cur.invoice_number||'')===String(inv.invoice_number||'')&&String(cur.status||'').toLowerCase()==='paid';return[{json:{...inv,manual_paid_db_ok:ok,manual_paid_db_error:ok?null:String(err||'DB update did not return paid invoice').slice(0,700)}}];"
+      },
+      "id": "37e1e7e4-adbf-4e71-be1d-f4925676ce55",
+      "name": "🧪 Check Manual Paid DB Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6096,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.manual_paid_db_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "19466b5f-eba7-476c-9c3c-de37125ba938",
+      "name": "✅ Manual Paid Saved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6336,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv=$input.first().json;const chatId=String(inv.telegram_submitter_chat_id||inv.callback_chat_id||inv.telegram_admin_chat_id||$env.ADMIN_CHAT_ID||'').trim();if(!chatId)return[];return[{json:{telegram_chat_id:chatId,telegram_text:['❌ Could not mark invoice as paid','', 'Invoice: #'+(inv.invoice_number||'—'),'Error: '+(inv.manual_paid_db_error||'Unknown DB error'),'','Mollie was NOT archived because the CRM paid update did not succeed.'].join('\\n')}}];"
+      },
+      "id": "95d4ef5f-587d-4bf0-9a7a-e9f8433521b5",
+      "name": "📣 Build Manual Paid DB Failure Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6576,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "c2db57fc-9007-4e11-a5c2-8d19d1b98eb1",
+      "name": "❌ Telegram: Mark Paid Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        6816,
+        880
+      ],
+      "webhookId": "345b6572-bba5-4983-85fa-69a21041a13e",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "return[{json:{...$json,mollie_archive_failed:false,mollie_archive_error:null}}];"
+      },
+      "id": "347cd955-d793-43ce-95b1-440b07dac231",
+      "name": "🧾 Paid Action No Mollie Link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7056,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "8bfe4cd5-1cf8-4767-aff2-0704bd4b5403",
+      "name": "🔁 Process Due Invoices One by One",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3664,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "await new Promise((resolve) => setTimeout(resolve, 2000));\nreturn $input.all();"
+      },
+      "id": "e02bc068-af5a-4c09-839a-47ebfc3bb9eb",
+      "name": "⏱️ Pace Telegram Queue 2s",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6064,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v6: before a customer reminder goes out, ask Mollie whether the stored link was already paid.\n// Same id handling as Mollie v11 (pl_ = payment link, tr_ = single payment).\nconst inv = $json;\nlet id = String(inv.mollie_payment_id || '').trim();\nconst checkout = String(inv.mollie_checkout || '').trim();\nif (!id && checkout) {\n  const m = checkout.match(/\\/payment\\/([^/?#]+)/i);\n  if (m) id = 'pl_' + m[1];\n}\nif (id && !id.startsWith('pl_') && !id.startsWith('tr_')) id = 'pl_' + id;\nconst url = !id ? null\n  : id.startsWith('pl_')\n    ? 'https://api.mollie.com/v2/payment-links/' + encodeURIComponent(id) + '/payments?limit=50'\n    : 'https://api.mollie.com/v2/payments/' + encodeURIComponent(id);\nreturn [{ json: { ...inv, mollie_check_id: id || null, mollie_check_url: url } }];"
+      },
+      "id": "2ef02dfc-585e-4ec3-944a-eb831c5d4edd",
+      "name": "💳 Build Mollie Paid Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5376,
+        1500
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.mollie_check_url }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "id": "6c9833d9-3e66-4e8a-bab5-e591a1075c00"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fb8a64e9-0f32-44ce-b691-1a17161aa27d",
+      "name": "🔗 Has Mollie Link To Check?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5616,
+        1500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.mollie_check_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.MOLLIE_API_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "138bb63d-6e0b-4e1d-aa14-653e89b3a072",
+      "name": "💳 Mollie: Get Link Payments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5856,
+        1500
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "continueOnFail": true,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// v6: decide whether the reminder may go out.\n//   unpaid        -> continue with the normal resend path\n//   paid          -> mark the invoice paid (same SQL shape as Mollie v11), send no reminder\n//   anything else -> send no reminder, tell Telegram why (fail closed)\nconst inv = $('💳 Build Mollie Paid Check').first().json;\nconst raw = $input.first()?.json || {};\nfunction normalize(json) {\n  let r = json || {};\n  if (typeof r === 'string') { try { return JSON.parse(r); } catch (e) { return { raw: r }; } }\n  if (typeof r.data === 'string') { try { return JSON.parse(r.data); } catch (e) { return r; } }\n  if (r.data && typeof r.data === 'object') return r.data;\n  if (typeof r.body === 'string') { try { return JSON.parse(r.body); } catch (e) { return r; } }\n  if (r.body && typeof r.body === 'object') return r.body;\n  return r;\n}\nfunction scrub(v) {\n  return String(v ?? '')\n    .replace(/Bearer\\s+[A-Za-z0-9._~+\\/=-]+/gi, 'Bearer <redacted>')\n    .replace(/\\b(?:live|test|access)_[A-Za-z0-9]{8,}\\b/g, '<redacted>')\n    .slice(0, 300);\n}\nfunction num(v) {\n  if (v === null || v === undefined || String(v).trim() === '') return null;\n  const n = Number(v);\n  return Number.isFinite(n) ? n : null;\n}\n// v9: the audit row is written in the same statement as the change; actor and details are\n// query parameters ($n), never SQL text.\nlet __p = {};\ntry { __p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst __legacyActor = (() => { const uid = String(__p.callback_from_user_id ?? '').trim(); return uid ? 'telegram:' + uid : (String(__p.callback_chat_id ?? '').trim() ? 'telegram' : 'crm'); })();\nconst __actor = String(__p.event_actor || __legacyActor);\n\nconst resp = normalize(raw);\nconst errText = raw.error?.message || raw.error?.description || (typeof raw.error === 'string' ? raw.error : '')\n  || ((num(resp.status) || 0) >= 400 ? (resp.title || '') + ' ' + (resp.detail || '') : '');\n\nlet payments = null;\nif (!errText) {\n  if (Array.isArray(resp?._embedded?.payments)) payments = resp._embedded.payments;\n  else if (resp && resp.resource === 'payment') payments = [resp];\n  else if (resp && Number(resp.count) === 0) payments = []; // empty list without _embedded\n}\n\nlet outcome;\nlet reason = null;\nlet paidPayment = null;\nif (errText || !payments) {\n  outcome = 'api_error';\n  reason = scrub(errText || 'Unexpected Mollie response');\n} else {\n  const status = (p) => String(p?.status || '').toLowerCase();\n  const paid = payments.filter((p) => status(p) === 'paid' || !!p?.paidAt);\n  // An open bank transfer only counts for 7 days: a customer who picked bank transfer to see\n  // the IBAN and never paid must not block reminders until Mollie expires the payment.\n  const recent = (p) => {\n    const t = new Date(p?.createdAt || 0).getTime();\n    return Number.isFinite(t) && Date.now() - t < 7 * 24 * 60 * 60 * 1000;\n  };\n  const inProgress = payments.filter((p) =>\n    ['pending', 'authorized'].includes(status(p)) ||\n    (status(p) === 'open' && String(p?.method || '').toLowerCase() === 'banktransfer' && recent(p)));\n  if (paid.length) {\n    paid.sort((a, b) => String(b.paidAt || b.createdAt || '').localeCompare(String(a.paidAt || a.createdAt || '')));\n    paidPayment = paid[0];\n    const refunded = num(paidPayment?.amountRefunded?.value) || 0;\n    const chargedBack = num(paidPayment?.amountChargedBack?.value) || 0;\n    const paidValue = num(paidPayment?.amount?.value);\n    const paidCurrency = String(paidPayment?.amount?.currency || '').trim().toUpperCase();\n    const total = num(inv.total);\n    const invCurrency = String(inv.currency || 'EUR').trim().toUpperCase();\n    if (refunded > 0 || chargedBack > 0) {\n      outcome = 'needs_attention';\n      reason = 'Mollie shows a paid payment that was later refunded or charged back.';\n    } else if ((paidCurrency && paidCurrency !== invCurrency) || (paidValue !== null && total !== null && paidValue < total - 0.005)) {\n      outcome = 'needs_attention';\n      reason = 'Mollie shows a payment of ' + paidCurrency + ' ' + (paidPayment?.amount?.value ?? '?') + ', which does not match the invoice total.';\n    } else {\n      outcome = 'paid';\n    }\n  } else if (inProgress.length) {\n    outcome = 'needs_attention';\n    reason = 'A Mollie payment for this link is still in progress (status: ' + status(inProgress[0]) + ').';\n  } else {\n    outcome = 'unpaid';\n  }\n}\n\nconst paidAt = paidPayment?.paidAt || '';\nconst actualPaymentId = paidPayment?.id || '';\nreturn [{ json: {\n  ...inv,\n  mollie_resend_check: outcome,\n  mollie_resend_check_reason: reason,\n  mollie_paid_at: paidAt || null,\n  mollie_actual_payment_id: actualPaymentId || null,\n  mollie_paid_amount: paidPayment ? (paidPayment.amount?.currency || '') + ' ' + (paidPayment.amount?.value ?? '') : null,\n  // v9: values for the static \"Mark Paid From Mollie\" statement (payment_method 'mollie').\n  mark_invoice_number: outcome === 'paid' ? String(inv.invoice_number ?? '') : null,\n  mark_paid_at: outcome === 'paid' && paidAt ? String(paidAt) : null,\n  mark_payment_id: outcome === 'paid' && actualPaymentId ? String(actualPaymentId) : null,\n  event_actor: __actor,\n  event_details_json: outcome === 'paid' ? JSON.stringify({ mollie_payment_id: actualPaymentId || null, paid_at: paidAt || null, amount: paidPayment ? paidPayment.amount || null : null }) : null,\n} }];"
+      },
+      "id": "ad0e2841-6134-49b8-9f3b-25859f4ebd56",
+      "name": "🧮 Parse Mollie Paid Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6096,
+        1500
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mollie_resend_check === 'unpaid' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "id": "8cd74c8d-c003-4e5f-a73f-1531717584d1"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0cf68f16-13d1-4b4a-a3c8-5f7560597e38",
+      "name": "✅ Mollie Says Unpaid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6336,
+        1500
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mollie_resend_check === 'paid' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "id": "e1bbc312-80dc-4229-9b2f-b40220b9df7d"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "da4a005d-5361-4195-8444-e07e3acf5da8",
+      "name": "💰 Mollie Says Paid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6576,
+        1560
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- v9: p1 invoice number, p2 Mollie paidAt (or NULL), p3 Mollie payment id (or NULL), p4 actor, p5 event details.\n-- If Mollie v12 marked it paid a moment earlier, the UPDATE touches 0 rows; the outer SELECT then\n-- reads the committed row, so that still counts as paid (updated_here = false).\nWITH u AS (\n  UPDATE invoices\n  SET status = 'paid',\n      paid_at = COALESCE(paid_at, $2::timestamptz, now()),\n      mollie_payment_id = COALESCE(NULLIF($3::text, ''), mollie_payment_id),\n      next_admin_reminder_at = NULL,\n      payment_method = 'mollie'\n  WHERE invoice_number = $1 AND status = 'pending'\n  RETURNING invoice_number, status, paid_at\n), ev AS (\n  INSERT INTO invoice_events (invoice_number, event_type, source, actor, details)\n  SELECT u.invoice_number::text, 'paid_found_before_reminder', 'n8n:reminder-v9', $4::text, $5::jsonb FROM u\n  RETURNING id\n)\nSELECT i.invoice_number, COALESCE(u.status, i.status) AS status, COALESCE(u.paid_at, i.paid_at) AS paid_at,\n       (u.invoice_number IS NOT NULL) AS updated_here\nFROM invoices i LEFT JOIN u ON u.invoice_number = i.invoice_number\nWHERE i.invoice_number = $1\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [ $json.mark_invoice_number, $json.mark_paid_at ?? null, $json.mark_payment_id ?? null, $json.event_actor, $json.event_details_json ?? '{}' ] }}"
+        }
+      },
+      "id": "44b989fd-c957-49d2-8d24-9e4b66b20a8d",
+      "name": "🗄️ Mark Paid From Mollie",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        6816,
+        1380
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('🧮 Parse Mollie Paid Check').first().json;\nconst cur = $input.first()?.json || {};\nconst err = cur.error?.message || cur.error || cur.message || cur.description || '';\nconst ok = !err && String(cur.invoice_number || '') === String(inv.invoice_number || '') && String(cur.status || '').toLowerCase() === 'paid';\nreturn [{ json: { ...inv, mollie_paid_db_ok: ok, mollie_paid_db_error: ok ? null : String(err || 'DB did not return a paid invoice (status: ' + (cur.status || 'unknown') + ')').slice(0, 500) } }];"
+      },
+      "id": "a87ccc98-136c-46dd-85d6-e1ed8cb7f101",
+      "name": "🧪 Check Mollie Paid DB Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7056,
+        1380
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nconst chatId = String(inv.telegram_submitter_chat_id || inv.callback_chat_id || inv.telegram_admin_chat_id || $env.ADMIN_CHAT_ID || '').trim();\nif (!chatId) return [];\nconst lines = inv.mollie_paid_db_ok\n  ? ['✅ Customer already paid in Mollie: no reminder sent', '',\n     'Invoice: #' + (inv.invoice_number || '—'),\n     'Customer: ' + (inv.customer_name || '—'),\n     'Paid: ' + (inv.mollie_paid_amount || ((inv.currency || 'EUR') + ' ' + (inv.total || '—'))) + (inv.mollie_paid_at ? ' on ' + String(inv.mollie_paid_at).slice(0, 10) : ''),\n     '', 'The invoice is now marked paid in the CRM. No thank-you email was sent.']\n  : ['⚠️ Customer already paid in Mollie, but the CRM update failed', '',\n     'Invoice: #' + (inv.invoice_number || '—'),\n     'Customer: ' + (inv.customer_name || '—'),\n     'Error: ' + (inv.mollie_paid_db_error || 'unknown'),\n     '', 'No reminder was sent. Mark the invoice paid in the CRM.'];\nreturn [{ json: { ...inv, telegram_chat_id: chatId, telegram_text: lines.join('\\n') } }];"
+      },
+      "id": "9323597e-e31e-47ff-b8a0-05a3d27ded1c",
+      "name": "📣 Build Already Paid Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7296,
+        1380
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "4cfb5b2c-a608-4334-8056-7126212ec2a9",
+      "name": "📲 Telegram: Already Paid In Mollie",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        7536,
+        1380
+      ],
+      "webhookId": "44bfdffd-2553-42c4-9f54-2207633af6e5",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $input.first().json;\nconst chatId = String(inv.telegram_submitter_chat_id || inv.callback_chat_id || inv.telegram_admin_chat_id || $env.ADMIN_CHAT_ID || '').trim();\nif (!chatId) return [];\nconst apiError = inv.mollie_resend_check === 'api_error';\nconst lines = [\n  apiError ? '❌ Could not check Mollie: no reminder sent' : '⚠️ Mollie payment needs a look: no reminder sent',\n  '',\n  'Invoice: #' + (inv.invoice_number || '—'),\n  'Customer: ' + (inv.customer_name || '—'),\n  'Amount: ' + (inv.currency || 'EUR') + ' ' + (inv.total || '—'),\n  (apiError ? 'Mollie error: ' : 'Reason: ') + (inv.mollie_resend_check_reason || '—'),\n  '',\n  apiError\n    ? 'The invoice is unchanged. Try Resend again later from the CRM.'\n    : 'The invoice is unchanged. Check the payment in Mollie, then use Mark paid or Resend in the CRM.',\n];\nreturn [{ json: { ...inv, telegram_chat_id: chatId, telegram_text: lines.join('\\n') } }];"
+      },
+      "id": "e6bd550f-009e-4b0d-9a65-1186a944f009",
+      "name": "📣 Build Mollie Check Blocked Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6816,
+        1620
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "e8e0bddf-e3f7-4bf5-bddd-ba7d0dbcec7b",
+      "name": "⚠️ Telegram: Mollie Check Blocked Resend",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        7056,
+        1620
+      ],
+      "webhookId": "c24d64fa-a25d-4d4d-aeb7-5c2aaeacf318",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ !String($json.callback_chat_id ?? '').trim() }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "id": "1eaaa7f0-1641-40a7-8902-48501437cb0a"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7af110f5-5381-4784-bbe1-c1f1bd924c40",
+      "name": "🔀 Called By CRM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3408,
+        716
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, accepted: true } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "fd0d0119-db3e-4f05-8b83-e416a955c815",
+      "name": "📤 Respond Accepted (Telegram)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        3648,
+        796
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"invalid\", message: \"The request was rejected by n8n.\", reason: inv.invalid_reason };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "39281b2b-4272-4498-8376-54ed031e6cc6",
+      "name": "🧾 Result: Invalid",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3544,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"blocked\", message: \"The action was not run: the invoice is not pending, or this action was already used or expired.\", reason: inv.action_block_reason };\nif (inv.action_block_reason === 'max_reminders_reached') result.message = 'This invoice already got ' + (Number(inv.live_reminder_count ?? inv.reminder_count) || 0) + ' reminders. No more reminders are sent: hand it to the accountant (CRM: Accountant follow-up).';\nif (inv.action_block_reason === 'db_migration_002_missing') result.message = 'Nothing was changed: the database is not migrated yet. Run the n8n workflow \"DB Migrations v2\" first.';\nif (inv.action_block_reason === 'resend_in_progress') result.message = 'A Resend for this invoice started less than 10 minutes ago: it is still being sent, or it failed. Nothing was done now, so the customer does not get two e-mails. Check the invoice and try again after 10 minutes.';\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "36fa08ac-8520-4665-82c7-93d0059f59a5",
+      "name": "🧾 Result: Blocked Claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4984,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"blocked\", message: \"No reminder was sent: the customer email is missing, invalid or excluded.\", reason: inv.reminder_email_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "8d75c3d7-7df7-4992-ac82-d84b4597573b",
+      "name": "🧾 Result: Blocked Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5736,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"blocked\", message: \"No reminder was sent: the invoice has no saved PDF.\", reason: 'missing_pdf' };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "9f185844-8f8e-4f13-bb10-44fdb14a0332",
+      "name": "🧾 Result: Blocked PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5976,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst apiError = inv.mollie_resend_check === 'api_error';\nconst result = { ok: false, outcome: 'blocked',\n  message: apiError ? 'No reminder was sent: Mollie could not be checked. Try again later.'\n                    : 'No reminder was sent: Mollie shows a payment that needs a manual check.',\n  reason: inv.mollie_resend_check_reason || inv.mollie_resend_check };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "91f168d7-6a28-4d55-8791-6774542222d1",
+      "name": "🧾 Result: Blocked Mollie",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6696,
+        1460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst okDb = inv.mollie_paid_db_ok === true;\nconst result = okDb\n  ? { ok: true, outcome: 'already_paid', message: 'The customer already paid in Mollie. The invoice is now marked paid and no reminder was sent.', reason: null }\n  : { ok: false, outcome: 'failed', message: 'The customer already paid in Mollie, but marking the invoice paid failed. No reminder was sent.', reason: inv.mollie_paid_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "7110a1bb-5797-4017-a926-b0d9d097bfe7",
+      "name": "🧾 Result: Already Paid",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7176,
+        1220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"No reminder was sent: a new Mollie payment link could not be created.\", reason: inv.mollie_create_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "794e2a3d-9e4e-4af9-9e23-572a1fe9a0a8",
+      "name": "🧾 Result: Mollie Link Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7416,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"No reminder was sent: the new Mollie link could not be saved.\", reason: inv.new_link_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "34918be6-da96-44fd-bdc0-02247580c3c3",
+      "name": "🧾 Result: Link DB Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8136,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"No reminder was sent: the invoice PDF could not be downloaded from Google Drive.\", reason: inv.pdf_download_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "73a60229-1392-447f-9ae3-a325a56d5a14",
+      "name": "🧾 Result: PDF Download Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9096,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"The reminder email could not be sent.\", reason: inv.email_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "9f5519bb-3407-4c11-a636-070439b8d379",
+      "name": "🧾 Result: Email Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10056,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst MAX = (() => { const n = Number(String($env.REMINDER_MAX_CUSTOMER_REMINDERS ?? '').trim()); return Number.isInteger(n) && n >= 1 && n <= 10 ? n : 3; })();\nconst after = Number(inv.reminder_count_after);\nconst result = { ok: true, outcome: \"sent\", reason: null,\n  message: Number.isFinite(after) && after >= MAX\n    ? 'Final reminder sent (' + after + '/' + MAX + '). The invoice is now on the Accountant follow-up list.'\n    : 'Reminder sent' + (Number.isFinite(after) ? ' (' + after + '/' + MAX + ').' : '.') };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "b0ab0650-4d51-4ae3-b66a-76398a0abe4b",
+      "name": "🧾 Result: Sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11016,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"sent_db_failed\", message: \"The reminder email WAS sent, but the CRM record could not be updated. Do not press Resend again; check the invoice first.\", reason: inv.reminder_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "150c65f6-2412-4509-93e3-a71dcb8068aa",
+      "name": "🧾 Result: Sent DB Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11016,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: true, outcome: \"snoozed\", message: \"Snoozed for 7 days.\", reason: null };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "334dcfde-1d0b-445a-b52b-c416652ddd23",
+      "name": "🧾 Result: Snoozed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6216,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"Snooze could not be saved.\", reason: inv.snooze_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "623d1225-1aee-4054-86ac-3565a55e0c89",
+      "name": "🧾 Result: Snooze Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6216,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: true, outcome: \"paid\", message: \"Marked paid.\", reason: null };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "287902be-3e21-41e1-b01c-c786c407369b",
+      "name": "🧾 Result: Paid",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6456,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"Mark paid could not be saved.\", reason: inv.manual_paid_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
+      },
+      "id": "882808eb-e3ee-4324-be19-245f14365a5a",
+      "name": "🧾 Result: Paid Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6456,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.from_crm === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "id": "d3a6f6b3-9f77-4797-a041-5523db9709ba"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6084e97d-419a-4105-9dd4-a7562456c4f6",
+      "name": "🔀 Respond To CRM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        12760,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 200 }}"
+        }
+      },
+      "id": "47a637bd-5926-40ab-8d82-21f7b75e30f6",
+      "name": "📤 Respond With Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        13020,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v8: the prompt for one invoice could not be built (no chat id, callback data too long, ...).\n// Tell the admin and continue with the next invoice instead of stopping the whole daily run.\nconst cur = $input.first()?.json || {};\nlet inv = {};\ntry { inv = $('🔁 Process Due Invoices One by One').first().json || {}; } catch (e) {}\nconst chatId = String($env.ADMIN_CHAT_ID || inv.telegram_admin_chat_id || '').trim();\nconst err = String(cur.error?.message || cur.error || cur.message || 'Unknown error').slice(0, 400);\nif (!chatId) return [{ json: { skipped: true } }];\nreturn [{ json: { telegram_chat_id: chatId, telegram_text: ['❌ Reminder prompt could not be built', '', 'Invoice: #' + (inv.invoice_number || cur.invoice_number || '—'), 'Customer: ' + (inv.customer_name || cur.customer_name || '—'), 'Error: ' + err, '', 'No prompt was sent for this invoice. It will be tried again on the next daily run.'].join('\\n') } }];"
+      },
+      "id": "a3048163-d7e5-497a-9ff9-fee12d9b9dc4",
+      "name": "📣 Build Prompt Build Failure Admin",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4048,
+        264
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ (function (n) { const old = String(n.replaced_mollie_payment_id || '').trim(); return old.startsWith('pl_') && old !== String(n.mollie_payment_id || '').trim(); })($('🧱 Prepare New Payment Link').first().json) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "id": "544871c7-bc5e-45d4-8e8a-849e1cee5f61"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9c713be0-7516-4e08-b5cc-c6be4435fa02",
+      "name": "🔗 Has Replaced Link To Archive?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        8136,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://api.mollie.com/v2/payment-links/' + $('🧱 Prepare New Payment Link').first().json.replaced_mollie_payment_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.MOLLIE_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { archived: true } }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "3f30fecb-50b4-4c12-80a6-4f9ca416f491",
+      "name": "💳 Mollie: Archive Replaced Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        8376,
+        560
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "⏰ Daily Reminder Check": {
+      "main": [
+        [
+          {
+            "node": "🧱 Check Schema + Backfill Due Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Get Due Pending Invoices": {
+      "main": [
+        [
+          {
+            "node": "🔁 Process Due Invoices One by One",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧩 Build Telegram Reminder Message": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Arm Reminder Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Prompt Build Failure Admin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🌐 Reminder Action Webhook": {
+      "main": [
+        [
+          {
+            "node": "🧾 Parse Reminder Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Parse Reminder Action": {
+      "main": [
+        [
+          {
+            "node": "🔀 Called By CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Valid Reminder Action?": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Get Invoice For Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "⚠️ Telegram: Invalid Reminder Action",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Get Invoice For Action": {
+      "main": [
+        [
+          {
+            "node": "🧱 Build Claim Reminder Action SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📧 Action = Resend?": {
+      "main": [
+        [
+          {
+            "node": "💳 Build Mollie Paid Check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "⏰ Action = Snooze?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "☁️ Drive: Download Reminder Attachment": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Reminder PDF Download",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build Resend Update SQL": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Update Reminder Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Update Reminder Sent": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Reminder Sent DB Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⏰ Action = Snooze?": {
+      "main": [
+        [
+          {
+            "node": "🧱 Build Snooze SQL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "✅ Action = Paid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build Snooze SQL": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Snooze One Week",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Snooze One Week": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Snooze DB Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Action = Paid?": {
+      "main": [
+        [
+          {
+            "node": "🧱 Build Manual Paid SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build Manual Paid SQL": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Mark Paid Manually",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Mark Paid Manually": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Manual Paid DB Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧭 Check Payment Link Expiry": {
+      "main": [
+        [
+          {
+            "node": "🔀 Link Expired?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Link Expired?": {
+      "main": [
+        [
+          {
+            "node": "💳 Mollie: Create New Payment Link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🧾 Reminder Email Data (Same Link)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💳 Mollie: Create New Payment Link": {
+      "main": [
+        [
+          {
+            "node": "🧱 Prepare New Payment Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Prepare New Payment Link": {
+      "main": [
+        [
+          {
+            "node": "✅ New Mollie Link Created?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Update New Payment Link": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check New Mollie Link DB Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Reminder Email Data (New Link)": {
+      "main": [
+        [
+          {
+            "node": "☁️ Drive: Download Reminder Attachment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Reminder Email Data (Same Link)": {
+      "main": [
+        [
+          {
+            "node": "☁️ Drive: Download Reminder Attachment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📎 Prepare Reminder PDF Attachment": {
+      "main": [
+        [
+          {
+            "node": "📧 SMTP: Send Customer Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📧 SMTP: Send Customer Reminder": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Reminder Email Send Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Has Reminder PDF?": {
+      "main": [
+        [
+          {
+            "node": "🧭 Check Payment Link Expiry",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Missing PDF Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Blocked PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Missing PDF Telegram": {
+      "main": [
+        [
+          {
+            "node": "⚠️ Telegram: Missing Reminder PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Reminder Sent Telegram": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Reminder Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Snoozed Telegram": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Snoozed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Marked Paid Telegram": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Marked Paid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔗 Has Mollie Link To Archive?": {
+      "main": [
+        [
+          {
+            "node": "💳 Mollie: Archive Paid Link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🧾 Paid Action No Mollie Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💳 Mollie: Archive Paid Link": {
+      "main": [
+        [
+          {
+            "node": "🧾 Restore Paid Action Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Restore Paid Action Data": {
+      "main": [
+        [
+          {
+            "node": "📣 Build Marked Paid Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Reminder Email Send Result": {
+      "main": [
+        [
+          {
+            "node": "✅ Reminder Email Sent OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Reminder Email Sent OK?": {
+      "main": [
+        [
+          {
+            "node": "🧱 Build Resend Update SQL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Reminder Email Failure Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Reminder Email Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Reminder Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🚀 Manual Catch-up Trigger": {
+      "main": [
+        [
+          {
+            "node": "🧱 Check Schema + Backfill Due Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📲 Telegram: Ask Submitter": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Reminder Prompt Send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Arm Reminder Prompt": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Prompt Arm Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Prompt Arm Result": {
+      "main": [
+        [
+          {
+            "node": "✅ Prompt Armed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Prompt Armed?": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Ask Submitter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Prompt Arm Failure Admin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Prompt Arm Failure Admin": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Prompt Arm Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Reminder Prompt Send": {
+      "main": [
+        [
+          {
+            "node": "✅ Reminder Prompt Sent?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Reminder Prompt Sent?": {
+      "main": [
+        [
+          {
+            "node": "⏱️ Pace Telegram Queue 2s",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🗄️ Reset Failed Prompt Arm",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Reset Failed Prompt Arm": {
+      "main": [
+        [
+          {
+            "node": "📣 Build Prompt Send Failure Admin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Prompt Send Failure Admin": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Prompt Send Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Build Claim Reminder Action SQL": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Claim Reminder Action Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Claim Reminder Action Token": {
+      "main": [
+        [
+          {
+            "node": "🧪 Restore Claimed Reminder Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Restore Claimed Reminder Action": {
+      "main": [
+        [
+          {
+            "node": "✅ Reminder Action Claimed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Reminder Action Claimed?": {
+      "main": [
+        [
+          {
+            "node": "📧 Action = Resend?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Blocked Reminder Action Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Blocked Claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Blocked Reminder Action Telegram": {
+      "main": [
+        [
+          {
+            "node": "⚠️ Telegram: Reminder Action Blocked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Validate Reminder Customer Email": {
+      "main": [
+        [
+          {
+            "node": "✅ Valid Reminder Customer Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Valid Reminder Customer Email?": {
+      "main": [
+        [
+          {
+            "node": "🧪 Has Reminder PDF?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Missing Email Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Blocked Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Missing Email Telegram": {
+      "main": [
+        [
+          {
+            "node": "⚠️ Telegram: Missing Reminder Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ New Mollie Link Created?": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Update New Payment Link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Mollie Reminder Failure Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Mollie Link Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Mollie Reminder Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Mollie Reminder Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check New Mollie Link DB Update": {
+      "main": [
+        [
+          {
+            "node": "✅ New Link Saved To DB?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ New Link Saved To DB?": {
+      "main": [
+        [
+          {
+            "node": "🔗 Has Replaced Link To Archive?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "💳 Mollie: Archive Orphan New Link",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Link DB Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💳 Mollie: Archive Orphan New Link": {
+      "main": [
+        [
+          {
+            "node": "📣 Build New Link DB Failure Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build New Link DB Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: New Link DB Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Reminder PDF Download": {
+      "main": [
+        [
+          {
+            "node": "✅ Reminder PDF Downloaded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Reminder PDF Downloaded?": {
+      "main": [
+        [
+          {
+            "node": "📎 Prepare Reminder PDF Attachment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Reminder PDF Download Failure Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: PDF Download Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Reminder PDF Download Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Reminder PDF Download Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Reminder Sent DB Update": {
+      "main": [
+        [
+          {
+            "node": "✅ Reminder Sent Saved To DB?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Reminder Sent Saved To DB?": {
+      "main": [
+        [
+          {
+            "node": "📣 Build Reminder Sent Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Reminder DB Failure Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Sent DB Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Reminder DB Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Reminder DB Update Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Snooze DB Result": {
+      "main": [
+        [
+          {
+            "node": "✅ Snooze Saved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Snooze Saved?": {
+      "main": [
+        [
+          {
+            "node": "📣 Build Snoozed Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Snoozed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Snooze DB Failure Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Snooze Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Snooze DB Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Snooze Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Manual Paid DB Result": {
+      "main": [
+        [
+          {
+            "node": "✅ Manual Paid Saved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Manual Paid Saved?": {
+      "main": [
+        [
+          {
+            "node": "🔗 Has Mollie Link To Archive?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Paid",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Manual Paid DB Failure Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Paid Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Manual Paid DB Failure Telegram": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Mark Paid Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Paid Action No Mollie Link": {
+      "main": [
+        [
+          {
+            "node": "📣 Build Marked Paid Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔁 Process Due Invoices One by One": {
+      "main": [
+        [],
+        [
+          {
+            "node": "🧩 Build Telegram Reminder Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "❌ Telegram: Prompt Arm Failed": {
+      "main": [
+        [
+          {
+            "node": "⏱️ Pace Telegram Queue 2s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "❌ Telegram: Prompt Send Failed": {
+      "main": [
+        [
+          {
+            "node": "⏱️ Pace Telegram Queue 2s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⏱️ Pace Telegram Queue 2s": {
+      "main": [
+        [
+          {
+            "node": "🔁 Process Due Invoices One by One",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💳 Build Mollie Paid Check": {
+      "main": [
+        [
+          {
+            "node": "🔗 Has Mollie Link To Check?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔗 Has Mollie Link To Check?": {
+      "main": [
+        [
+          {
+            "node": "💳 Mollie: Get Link Payments",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🧪 Validate Reminder Customer Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💳 Mollie: Get Link Payments": {
+      "main": [
+        [
+          {
+            "node": "🧮 Parse Mollie Paid Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧮 Parse Mollie Paid Check": {
+      "main": [
+        [
+          {
+            "node": "✅ Mollie Says Unpaid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✅ Mollie Says Unpaid?": {
+      "main": [
+        [
+          {
+            "node": "🧪 Validate Reminder Customer Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "💰 Mollie Says Paid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💰 Mollie Says Paid?": {
+      "main": [
+        [
+          {
+            "node": "🗄️ Mark Paid From Mollie",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📣 Build Mollie Check Blocked Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Blocked Mollie",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗄️ Mark Paid From Mollie": {
+      "main": [
+        [
+          {
+            "node": "🧪 Check Mollie Paid DB Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Check Mollie Paid DB Result": {
+      "main": [
+        [
+          {
+            "node": "📣 Build Already Paid Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "🧾 Result: Already Paid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Already Paid Telegram": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Already Paid In Mollie",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Mollie Check Blocked Telegram": {
+      "main": [
+        [
+          {
+            "node": "⚠️ Telegram: Mollie Check Blocked Resend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Called By CRM?": {
+      "main": [
+        [
+          {
+            "node": "✅ Valid Reminder Action?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📤 Respond Accepted (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📤 Respond Accepted (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "✅ Valid Reminder Action?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Invalid": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Blocked Claim": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Blocked Email": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Blocked PDF": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Blocked Mollie": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Already Paid": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Mollie Link Failed": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Link DB Failed": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: PDF Download Failed": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Email Failed": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Sent": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Sent DB Failed": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Snoozed": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Snooze Failed": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Paid": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Result: Paid Failed": {
+      "main": [
+        [
+          {
+            "node": "🔀 Respond To CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Respond To CRM?": {
+      "main": [
+        [
+          {
+            "node": "📤 Respond With Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Check Schema + Backfill Due Dates": {
+      "main": [
+        [
+          {
+            "node": "🧾 Get Due Pending Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📣 Build Prompt Build Failure Admin": {
+      "main": [
+        [
+          {
+            "node": "❌ Telegram: Prompt Arm Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔗 Has Replaced Link To Archive?": {
+      "main": [
+        [
+          {
+            "node": "💳 Mollie: Archive Replaced Link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🧾 Reminder Email Data (New Link)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💳 Mollie: Archive Replaced Link": {
+      "main": [
+        [
+          {
+            "node": "🧾 Reminder Email Data (New Link)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "Europe/Amsterdam",
+    "errorWorkflow": "tlq1t5NfS1VcowDT"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "570adb04eb640565249b7beb1ae8d52e39ec189561ea4070f34c10e410a0cb89"
+  },
+  "nodeGroups": [],
+  "tags": []
+}

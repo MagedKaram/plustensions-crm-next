@@ -6,12 +6,18 @@ import { setHandoffAction } from './actions';
 export function HandoffButton({ invoiceNumber, handedOver }: { invoiceNumber: string; handedOver: boolean }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  const label = handedOver
+    ? `Undo accountant hand-off for invoice ${invoiceNumber}`
+    : `Mark invoice ${invoiceNumber} as sent to the accountant`;
 
   return (
     <div>
       <button
+        type="button"
         className={`btn small ${handedOver ? 'ghost' : ''}`}
         disabled={pending}
+        aria-label={label}
+        aria-busy={pending}
         onClick={() => {
           setError(null);
           startTransition(async () => {
@@ -26,7 +32,7 @@ export function HandoffButton({ invoiceNumber, handedOver }: { invoiceNumber: st
       >
         {pending ? 'Saving…' : handedOver ? 'Undo' : 'Mark sent to accountant'}
       </button>
-      {error ? <span className="sub">{error}</span> : null}
+      {error ? <span className="sub" role="alert">{error}</span> : null}
     </div>
   );
 }

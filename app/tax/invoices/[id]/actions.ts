@@ -1,88 +1,31 @@
 'use server';
 
-import {
-  revalidatePath,
-} from 'next/cache';
+import type { ActionResult } from '@/lib/action-result';
+import { makeAccountingActions } from '@/lib/accounting/actions';
 
-import {
-  redirect,
-} from 'next/navigation';
+const goods = makeAccountingActions('goods');
 
-import {
-  updateTaxInvoice,
-  deleteTaxInvoice,
-} from '@/lib/tax';
-
-import {
-  UserFacingError,
-} from '@/lib/errors';
-
-import {
-  assertSession,
-} from '@/lib/session-server';
-
-export async function saveTaxInvoice(
-  id: number,
-  formData: FormData,
-) {
-  await assertSession();
-
-  const status = String(
-    formData.get('status') ||
-      'success',
-  );
-
-  const notes = String(
-    formData.get('notes') ||
-      '',
-  );
-
-  const reviewReason = String(
-    formData.get('review_reason') ||
-      '',
-  );
-
-  await updateTaxInvoice(
-    id,
-    status,
-    notes,
-    reviewReason,
-  );
-
-  revalidatePath(
-    '/tax/invoices',
-  );
-
-  revalidatePath(
-    `/tax/invoices/${id}`,
-  );
+/** Save the edited fields (accounting.edit). */
+export async function saveTaxInvoice(id: number, previous: ActionResult | null, formData: FormData) {
+  return goods.save(id, previous, formData);
 }
 
-export async function deleteTaxInvoiceAction(
-  id: number,
-  formData: FormData,
-) {
-  await assertSession();
+/** Clear the duplicate mark (accounting.edit). */
+export async function clearTaxDuplicate(id: number, previous: ActionResult | null, formData: FormData) {
+  return goods.clearDuplicate(id, previous, formData);
+}
 
-  const confirmation = String(
-    formData.get(
-      'delete_confirmation',
-    ) || '',
-  ).trim();
+/** Void with a reason (accounting.void). */
+export async function voidTaxInvoice(id: number, previous: ActionResult | null, formData: FormData) {
+  return goods.void(id, previous, formData);
+}
 
-  if (confirmation !== 'DELETE') {
-    throw new UserFacingError(
-      'Type DELETE to confirm invoice deletion.',
-    );
-  }
+/** Undo a void (accounting.void). */
+export async function restoreTaxInvoice(id: number, previous: ActionResult | null, formData: FormData) {
+  return goods.restore(id, previous, formData);
+}
 
-  await deleteTaxInvoice(id);
-
-  revalidatePath('/tax');
-
-  revalidatePath(
-    '/tax/invoices',
-  );
-
-  redirect('/tax/invoices');
+/** Hard delete after the user typed DELETE (accounting.delete), then redirect to /tax/invoices. */
+export async function deleteTaxInvoiceAction(id: number, previous: ActionResult | null, formData: FormData) {
+  return goods.deleteFromDetail(id, previous, formData);
 }

@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "jspdf": "4.2.1",
@@ -17,10 +19,14 @@
     "react-dom": "19.1.10"
   },
   "devDependencies": {
+    "@eslint/eslintrc": "3.3.7",
     "@types/node": "22.15.30",
     "@types/pg": "8.15.4",
     "@types/react": "19.0.12",
     "@types/react-dom": "19.0.4",
-    "typescript": "5.8.3"
+    "eslint": "9.39.5",
+    "eslint-config-next": "15.5.29",
+    "typescript": "5.8.3",
+    "vitest": "5.1.2"
   }
 }

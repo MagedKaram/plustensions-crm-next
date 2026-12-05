@@ -1,37 +1,11 @@
 'use server';
 
-import {
-  revalidatePath,
-} from 'next/cache';
+import type { ActionResult } from '@/lib/action-result';
+import { makeAccountingActions } from '@/lib/accounting/actions';
 
-import {
-  deleteBankInvoice,
-} from '@/lib/bank';
+const expenses = makeAccountingActions('expenses');
 
-import {
-  UserFacingError,
-} from '@/lib/errors';
-
-import {
-  assertSession,
-} from '@/lib/session-server';
-
-export async function deleteExpenseInvoiceAction(
-  id: number,
-  _formData: FormData,
-) {
-  await assertSession();
-
-  if (
-    !Number.isInteger(id) ||
-    id <= 0
-  ) {
-    throw new UserFacingError(
-      'Invalid invoice ID',
-    );
-  }
-
-  await deleteBankInvoice(id);
-
-  revalidatePath('/bank');
+/** List row hard delete (accounting.delete); revalidates /bank and /periods. */
+export async function deleteExpenseInvoiceAction(id: number, previous: ActionResult | null, formData: FormData) {
+  return expenses.deleteFromList(id, previous, formData);
 }

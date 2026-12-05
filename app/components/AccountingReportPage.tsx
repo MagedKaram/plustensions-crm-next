@@ -1,1359 +1,593 @@
-import type {
-  CSSProperties,
-} from 'react';
+// Goods / expense accounting report page (month, quarter or year). Server component.
+//
+// Totals count bookable records by default (?include=all adds duplicates and manual review; voided
+// records never count). The BTW split per rate is computed on the server (lib/btw.ts); the browser
+// and the PDF button only get slim rows without IBAN, notes or line items.
 
-import {
-  Shell,
-} from './Shell';
+import Link from 'next/link';
 
-import {
-  ReportPdfButton,
-} from './ReportPdfButton';
+import { Shell } from './Shell';
+import { ReportPdfButton } from './ReportPdfButton';
 
+import { parseIncludeMode, type IncludeMode } from '@/lib/accounting/bookable';
+import { accountingKind } from '@/lib/accounting/kinds';
+import { reportPageUser } from '@/lib/accounting/page-access';
+import { reportMoney, type BtwCurrencySummary } from '@/lib/btw';
+import { publicErrorMessage } from '@/lib/errors';
+import { can, type Permission } from '@/lib/permissions';
 import {
+  MONTH_NAMES,
+  periodKey,
+  periodLabel,
+  resolveReportSelection,
+  type ReportSelection,
+} from '@/lib/report-range';
+import {
+  EXCLUDED_REASON_LABELS,
   getAccountingReport,
   getAvailableReportYears,
   getLatestReportDate,
-} from '../../lib/reports';
+  type AccountingReport,
+  type ReportKind,
+} from '@/lib/reports';
 
-import type {
-  ReportKind,
-  ReportPeriod,
-} from '../../lib/reports';
+type SearchParams = Record<string, string | string[] | undefined>;
 
-type SearchParams =
-  Record<
-    string,
-    string |
-    string[] |
-    undefined
-  >;
-
-const MONTHS = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
-
-const BRAND = '#ae7c5b';
-const BRAND_DARK = '#8f6247';
-const TEXT = '#1f2937';
-const MUTED = '#6b7280';
-const BORDER = '#e5e7eb';
-const BG = '#f7f8fa';
-
-function getString(
-  value:
-    | string
-    | string[]
-    | undefined,
-) {
-  return Array.isArray(value)
-    ? value[0]
-    : value;
+function getString(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] : value;
 }
 
-function amount(
-  value: unknown,
-) {
-  const n =
-    Number(value);
+// Layout that globals.css has no class for (scoped to this page by the report- prefix).
+const REPORT_CSS = `
+.report-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.report-controls .report-field { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.report-controls .report-field select { width: auto; min-width: 140px; }
+.report-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 12px; font-size: 12.5px; }
+.report-warn { border-color: #fde68a; background: #fffbeb; }
+.report-warn h2 { color: var(--warn); }
+.report-notice { font-size: 13px; }
+.report-notice ul { margin: 8px 0 0; padding-left: 18px; }
+.report-diff td { color: var(--warn); font-weight: 600; }
+.report-total td, .report-total th { font-weight: 700; }
+.report-currency-head th { background: var(--surface-2); }
+@media (max-width: 640px) {
+  .report-controls .report-field, .report-controls .report-field select, .report-controls .btn { width: 100%; }
+}
+`;
 
-  if (
-    !Number.isFinite(n)
-  ) {
-    return '0.00';
-  }
+export function ReportStyles() {
+  return <style>{REPORT_CSS}</style>;
+}
 
-  return n.toLocaleString(
-    'en-US',
-    {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    },
+/** Panel shown instead of a page when the user's role lacks the permission. */
+export function NoPermissionPanel({ permission }: { permission: Permission }) {
+  return (
+    <div className="panel error-panel" role="alert">
+      <div className="panel-head">
+        <h2>No permission</h2>
+        <span className="pill">{permission}</span>
+      </div>
+      <p>Your role cannot open this page. Ask an admin if you need access.</p>
+    </div>
   );
 }
 
-function currencySymbol(
-  currency: string,
-) {
-  switch (
-    String(currency)
-      .toUpperCase()
-  ) {
-    case 'EUR':
-      return '€';
-
-    case 'USD':
-      return '$';
-
-    case 'GBP':
-      return '£';
-
-    case 'EGP':
-      return 'EGP';
-
-    default:
-      return currency;
-  }
+export function includeNote(include: IncludeMode) {
+  return include === 'all'
+    ? 'all records except voided ones, including duplicates and records waiting for manual review.'
+    : 'bookable records only. Duplicates, records waiting for manual review and voided records are not counted.';
 }
 
-const panel:
-  CSSProperties = {
-  background: '#ffffff',
-  border:
-    `1px solid ${BORDER}`,
-  borderRadius: 16,
-  boxShadow:
-    '0 1px 2px rgba(0,0,0,0.03)',
-};
+function reportHref(selection: ReportSelection, include: IncludeMode, path: string) {
+  const params = new URLSearchParams({
+    period: selection.period,
+    year: String(selection.year),
+    month: String(selection.month),
+    quarter: String(selection.quarter),
+  });
+  if (include === 'all') params.set('include', 'all');
+  return `${path}?${params.toString()}`;
+}
 
-const inputStyle:
-  CSSProperties = {
-  height: 42,
-  minWidth: 150,
-  padding:
-    '0 12px',
-  borderRadius: 10,
-  border:
-    `1px solid ${BORDER}`,
-  background: '#fff',
-  color: TEXT,
-  fontSize: 14,
-  outline: 'none',
-};
+function badgeClass(status: string, isDuplicate: boolean) {
+  return isDuplicate ? 'badge duplicate' : `badge ${status}`;
+}
 
-const tableHeader:
-  CSSProperties = {
-  padding:
-    '13px 14px',
-  textAlign: 'left',
-  fontSize: 11,
-  fontWeight: 700,
-  textTransform:
-    'uppercase',
-  letterSpacing:
-    '0.04em',
-  color: '#667085',
-  borderBottom:
-    `1px solid ${BORDER}`,
-  whiteSpace: 'nowrap',
-  background: '#fafafa',
-};
+export async function AccountingReportPage({ kind, searchParams }: { kind: ReportKind; searchParams: SearchParams }) {
+  const cfg = accountingKind(kind);
+  const isGoods = kind === 'goods';
+  const title = isGoods ? 'Goods Reports' : 'Expense Reports';
+  const reportName = isGoods ? 'Goods Invoices Report' : 'Expense Invoices Report';
+  const path = isGoods ? '/reports/goods' : '/reports/expenses';
+  const subtitle = `Monthly, quarterly or yearly ${isGoods ? 'goods' : 'expense'} accounting reports with VAT per rate.`;
 
-const tableCell:
-  CSSProperties = {
-  padding:
-    '13px 14px',
-  fontSize: 13,
-  color: TEXT,
-  borderBottom:
-    `1px solid ${BORDER}`,
-  whiteSpace: 'nowrap',
-};
-
-export async function
-AccountingReportPage({
-  kind,
-  searchParams,
-}: {
-  kind: ReportKind;
-  searchParams:
-    SearchParams;
-}) {
-  const latestDate =
-    await getLatestReportDate(
-      kind,
+  // No session (signed out, disabled, signed out everywhere): to /login, not an error or a
+  // "no permission" panel. redirect() throws, so this stays outside any try/catch.
+  const user = await reportPageUser(path);
+  if (!can(user.role, 'reports.view')) {
+    return (
+      <Shell title={title} crumb="Reports" subtitle={subtitle}>
+        <NoPermissionPanel permission="reports.view" />
+      </Shell>
     );
+  }
 
-  const availableYears =
-    await getAvailableReportYears(
-      kind,
+  const include = parseIncludeMode(getString(searchParams.include));
+
+  let selection: ReportSelection | null = null;
+  let years: number[] = [];
+  let report: AccountingReport | null = null;
+  let error: string | null = null;
+
+  try {
+    const [latestDate, availableYears] = await Promise.all([
+      getLatestReportDate(kind),
+      getAvailableReportYears(kind),
+    ]);
+    selection = resolveReportSelection(searchParams, latestDate);
+    years = availableYears.includes(selection.year) ? availableYears : [selection.year, ...availableYears].sort((a, b) => b - a);
+    report = await getAccountingReport(kind, selection, include);
+  } catch (e) {
+    error = publicErrorMessage(e, 'Could not load the report', `page ${path}`);
+  }
+
+  if (!selection || !report) {
+    return (
+      <Shell title={title} crumb="Reports" subtitle={subtitle}>
+        <div className="panel error-panel">
+          <div className="panel-head">
+            <h2>The report could not be loaded</h2>
+            <span className="pill">Database</span>
+          </div>
+          <div className="msg" role="alert">
+            {error}
+          </div>
+        </div>
+      </Shell>
     );
+  }
 
-  const now =
-    new Date();
-
-  const latestYear =
-    latestDate
-      ? Number(
-          latestDate.slice(
-            0,
-            4,
-          ),
-        )
-      : now.getFullYear();
-
-  const latestMonth =
-    latestDate
-      ? Number(
-          latestDate.slice(
-            5,
-            7,
-          ),
-        )
-      : now.getMonth() + 1;
-
-  const rawPeriod =
-    getString(
-      searchParams.period,
-    );
-
-  const period:
-    ReportPeriod =
-      rawPeriod === 'year'
-        ? 'year'
-        : 'month';
-
-  const requestedYear =
-    Number(
-      getString(
-        searchParams.year,
-      ),
-    );
-
-  const requestedMonth =
-    Number(
-      getString(
-        searchParams.month,
-      ),
-    );
-
-  const year =
-    Number.isInteger(
-      requestedYear,
-    ) &&
-    requestedYear >= 2000
-      ? requestedYear
-      : latestYear;
-
-  const month =
-    Number.isInteger(
-      requestedMonth,
-    ) &&
-    requestedMonth >= 1 &&
-    requestedMonth <= 12
-      ? requestedMonth
-      : latestMonth;
-
-  const {
-    transactions,
-    summary,
-    monthlyBreakdown,
-  } =
-    await getAccountingReport(
-      kind,
-      period,
-      year,
-      month,
-    );
-
-  const isGoods =
-    kind === 'goods';
-
-  const title =
-    isGoods
-      ? 'Goods Reports'
-      : 'Expense Reports';
-
-  const reportName =
-    isGoods
-      ? 'Goods Invoices Report'
-      : 'Expense Invoices Report';
-
-  const periodLabel =
-    period === 'year'
-      ? String(year)
-      : `${MONTHS[
-          month - 1
-        ]} ${year}`;
-
-  const fileName =
-    `PlusTensions_${
-      isGoods
-        ? 'Goods'
-        : 'Expense'
-    }_Report_${
-      period === 'year'
-        ? year
-        : `${year}-${String(
-            month,
-          ).padStart(
-            2,
-            '0',
-          )}`
-    }`;
-
-  const years =
-    availableYears.includes(
-      year,
-    )
-      ? availableYears
-      : [
-          year,
-          ...availableYears,
-        ];
-
-  const totalInvoices =
-    summary.reduce(
-      (
-        total,
-        row,
-      ) =>
-        total +
-        Number(
-          row.invoice_count ||
-            0,
-        ),
-      0,
-    );
+  const label = periodLabel(selection);
+  const fileName = `PlusTensions_${isGoods ? 'Goods' : 'Expense'}_Report_${periodKey(selection)}${include === 'all' ? '_all' : ''}`;
+  const { transactions, summary, monthlyBreakdown, excluded, undated, btw } = report;
+  const totalInvoices = summary.reduce((total, row) => total + Number(row.invoice_count || 0), 0);
+  const undatedCount = undated.reduce((total, row) => total + Number(row.count || 0), 0);
+  const excludedCount = excluded.reduce((total, row) => total + Number(row.count || 0), 0);
+  const otherInclude: IncludeMode = include === 'all' ? 'bookable' : 'all';
 
   return (
     <Shell
       title={title}
       crumb="Reports"
-      subtitle={`Create professional monthly or yearly ${isGoods ? 'goods' : 'expense'} accounting reports.`}
+      subtitle={subtitle}
       actions={
-        transactions.length >
-        0 ? (
+        transactions.length > 0 ? (
           <ReportPdfButton
-            reportTitle={
-              reportName
-            }
-            periodLabel={
-              periodLabel
-            }
-            fileName={
-              fileName
-            }
-            transactions={
-              transactions
-            }
-            summary={
-              summary
-            }
-            monthlyBreakdown={
-              monthlyBreakdown
-            }
+            reportTitle={reportName}
+            periodLabel={label}
+            fileName={fileName}
+            includeNote={includeNote(include)}
+            transactions={transactions}
+            summary={summary}
+            monthlyBreakdown={monthlyBreakdown}
+            btw={btw}
+            excluded={excluded}
+            undated={undated}
           />
         ) : null
       }
     >
-      <div
-        style={{
-          minHeight:
-            '100%',
-          background: BG,
-        }}
-      >
-        {/* FILTER BAR */}
+      <ReportStyles />
 
-        <div
-          style={{
-            ...panel,
-            padding: 20,
-            marginBottom: 20,
-          }}
-        >
-          <form
-            method="get"
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems:
-                'flex-end',
-              gap: 14,
-            }}
-          >
-            <label>
-              <div
-                style={{
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color: MUTED,
-                  marginBottom: 7,
-                }}
-              >
-                Report Type
-              </div>
+      {/* CONTROLS */}
+      <section className="panel no-print" aria-label="Report period">
+        <form method="get" className="report-controls">
+          <label className="report-field">
+            Report type
+            <select name="period" defaultValue={selection.period}>
+              <option value="month">Monthly report</option>
+              <option value="quarter">Quarterly report</option>
+              <option value="year">Yearly report</option>
+            </select>
+          </label>
 
-              <select
-                name="period"
-                defaultValue={
-                  period
-                }
-                style={
-                  inputStyle
-                }
-              >
-                <option value="month">
-                  Monthly Report
+          <label className="report-field">
+            Year
+            <select name="year" defaultValue={String(selection.year)}>
+              {years.map((item) => (
+                <option key={item} value={item}>
+                  {item}
                 </option>
+              ))}
+            </select>
+          </label>
 
-                <option value="year">
-                  Yearly Report
+          <label className="report-field">
+            Month (monthly report)
+            <select name="month" defaultValue={String(selection.month)}>
+              {MONTH_NAMES.map((name, index) => (
+                <option key={name} value={index + 1}>
+                  {String(index + 1).padStart(2, '0')} - {name}
                 </option>
-              </select>
-            </label>
+              ))}
+            </select>
+          </label>
 
-            <label>
-              <div
-                style={{
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color: MUTED,
-                  marginBottom: 7,
-                }}
-              >
-                Year
-              </div>
+          <label className="report-field">
+            Quarter (quarterly report)
+            <select name="quarter" defaultValue={String(selection.quarter)}>
+              {[1, 2, 3, 4].map((q) => (
+                <option key={q} value={q}>
+                  Q{q}
+                </option>
+              ))}
+            </select>
+          </label>
 
-              <select
-                name="year"
-                defaultValue={
-                  String(year)
-                }
-                style={{
-                  ...inputStyle,
-                  minWidth: 115,
-                }}
-              >
-                {years.map(
-                  (item) => (
-                    <option
-                      key={item}
-                      value={item}
-                    >
-                      {item}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
+          <label className="report-field">
+            Records
+            <select name="include" defaultValue={include === 'all' ? 'all' : ''}>
+              <option value="">Bookable only</option>
+              <option value="all">All (incl. duplicates and manual review)</option>
+            </select>
+          </label>
 
-            <label>
-              <div
-                style={{
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color:
-                    period ===
-                    'year'
-                      ? '#b8bcc4'
-                      : MUTED,
-                  marginBottom: 7,
-                }}
-              >
-                Month
-              </div>
+          <button className="btn" type="submit">
+            Generate report
+          </button>
+        </form>
+      </section>
 
-              <select
-                name="month"
-                defaultValue={
-                  String(month)
-                }
-                disabled={
-                  period ===
-                  'year'
-                }
-                style={{
-                  ...inputStyle,
-                  opacity:
-                    period ===
-                    'year'
-                      ? 0.5
-                      : 1,
-                }}
-              >
-                {MONTHS.map(
-                  (
-                    name,
-                    index,
-                  ) => (
-                    <option
-                      key={name}
-                      value={
-                        index + 1
-                      }
-                    >
-                      {String(
-                        index + 1,
-                      ).padStart(
-                        2,
-                        '0',
-                      )}{' '}
-                      - {name}
-                    </option>
-                  ),
-                )}
-              </select>
-
-              {period ===
-              'year' ? (
-                <input
-                  type="hidden"
-                  name="month"
-                  value={month}
-                />
-              ) : null}
-            </label>
-
-            <button
-              type="submit"
-              style={{
-                height: 42,
-                padding:
-                  '0 22px',
-                border: 0,
-                borderRadius: 10,
-                background:
-                  BRAND,
-                color: '#fff',
-                fontWeight: 700,
-                cursor:
-                  'pointer',
-                fontSize: 14,
-              }}
-            >
-              Generate Report
-            </button>
-          </form>
+      {/* REPORT TITLE */}
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <h2>{reportName}</h2>
+            <p className="muted">{label}</p>
+          </div>
+          <span className="pill">
+            {totalInvoices} {totalInvoices === 1 ? 'invoice' : 'invoices'}
+          </span>
         </div>
+        <p className="report-notice">
+          <strong>Included:</strong> {includeNote(include)}{' '}
+          <Link href={reportHref(selection, otherInclude, path)}>
+            {otherInclude === 'all' ? 'Show all records' : 'Show bookable records only'}
+          </Link>
+        </p>
+      </section>
 
-        {/* REPORT TITLE */}
+      {/* NEEDS A DATE */}
+      {undatedCount > 0 ? (
+        <section className="panel report-warn" role="status">
+          <div className="panel-head">
+            <h2>
+              {undatedCount} {undatedCount === 1 ? 'record has' : 'records have'} no invoice date
+            </h2>
+            <Link className="btn ghost small" href={`${cfg.listPath}?undated=1`}>
+              Open the list
+            </Link>
+          </div>
+          <p className="report-notice">
+            Non-voided records, duplicates and manual review included (the same records the list shows). They
+            cannot be placed in any period, so no report counts them:{' '}
+            {undated.map((row) => `${row.count} × ${reportMoney(row.total, row.currency)}`).join(' · ')}. Add the invoice date
+            to include them.
+          </p>
+        </section>
+      ) : null}
 
-        <div
-          style={{
-            ...panel,
-            padding:
-              '22px 24px',
-            marginBottom: 20,
-            display: 'flex',
-            justifyContent:
-              'space-between',
-            alignItems:
-              'center',
-            flexWrap: 'wrap',
-            gap: 16,
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              gap: 16,
-              alignItems:
-                'center',
-            }}
-          >
-            <div
-              style={{
-                width: 54,
-                height: 54,
-                borderRadius: 14,
-                background:
-                  '#f3e7de',
-                display: 'flex',
-                alignItems:
-                  'center',
-                justifyContent:
-                  'center',
-                color: BRAND,
-                fontWeight: 800,
-                fontSize: 22,
-              }}
-            >
-              PT
-            </div>
-
-            <div>
-              <div
-                style={{
-                  fontSize: 12,
-                  fontWeight: 700,
-                  letterSpacing:
-                    '0.08em',
-                  textTransform:
-                    'uppercase',
-                  color: BRAND,
-                  marginBottom: 3,
-                }}
-              >
-                PlusTensions
+      {/* SUMMARY CARDS */}
+      {summary.length ? (
+        <div className="kpis">
+          {summary.map((row) => (
+            <div className="kpi is-primary" key={row.currency}>
+              <div className="kpi-label">
+                {row.currency} · {row.invoice_count} invoices
               </div>
-
-              <h2
-                style={{
-                  margin: 0,
-                  color: TEXT,
-                  fontSize: 22,
-                }}
-              >
-                {reportName}
-              </h2>
-
-              <div
-                style={{
-                  color: MUTED,
-                  marginTop: 4,
-                  fontSize: 14,
-                }}
-              >
-                {periodLabel}
+              <div className="kpi-value">{reportMoney(row.total, row.currency)}</div>
+              <div className="kpi-hint">
+                Subtotal {reportMoney(row.subtotal, row.currency)}
+                <br />
+                VAT {reportMoney(row.vat, row.currency)}
+                <br />
+                Shipping {reportMoney(row.shipping, row.currency)} · Discount {reportMoney(row.discount, row.currency)}
               </div>
             </div>
-          </div>
-
-          <div
-            style={{
-              textAlign: 'right',
-            }}
-          >
-            <div
-              style={{
-                color: MUTED,
-                fontSize: 12,
-                marginBottom: 4,
-              }}
-            >
-              Transactions
-            </div>
-
-            <div
-              style={{
-                color: TEXT,
-                fontSize: 22,
-                fontWeight: 800,
-              }}
-            >
-              {totalInvoices}
-            </div>
-          </div>
+          ))}
         </div>
+      ) : (
+        <div className="empty panel">
+          <strong>No invoices found for this period.</strong>
+          Choose another period{include === 'bookable' ? ' or include all records' : ''}.
+        </div>
+      )}
 
-        {/* SUMMARY CARDS */}
-
-        {summary.length ? (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns:
-                'repeat(auto-fit, minmax(220px, 1fr))',
-              gap: 14,
-              marginBottom: 22,
-            }}
-          >
-            {summary.map(
-              (row) => {
-                const symbol =
-                  currencySymbol(
-                    row.currency,
-                  );
-
-                return (
-                  <div
-                    key={
-                      row.currency
-                    }
-                    style={{
-                      ...panel,
-                      padding: 20,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display:
-                          'flex',
-                        justifyContent:
-                          'space-between',
-                        alignItems:
-                          'center',
-                        marginBottom: 16,
-                      }}
-                    >
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: MUTED,
-                          fontWeight: 700,
-                          textTransform:
-                            'uppercase',
-                          letterSpacing:
-                            '0.04em',
-                        }}
-                      >
-                        {
-                          row.currency
-                        }
-                      </div>
-
-                      <div
-                        style={{
-                          background:
-                            '#f3e7de',
-                          color:
-                            BRAND_DARK,
-                          borderRadius:
-                            999,
-                          padding:
-                            '4px 9px',
-                          fontSize: 11,
-                          fontWeight: 700,
-                        }}
-                      >
-                        {
-                          row.invoice_count
-                        }{' '}
-                        invoices
-                      </div>
-                    </div>
-
-                    <div
-                      style={{
-                        fontSize: 27,
-                        fontWeight: 800,
-                        color: TEXT,
-                        marginBottom: 18,
-                      }}
-                    >
-                      {symbol}{' '}
-                      {amount(
-                        row.total,
-                      )}
-                    </div>
-
-                    <div
-                      style={{
-                        display:
-                          'grid',
-                        gap: 10,
-                      }}
-                    >
-                      <SummaryLine
-                        label="Subtotal"
-                        value={`${symbol} ${amount(
-                          row.subtotal,
-                        )}`}
-                      />
-
-                      <SummaryLine
-                        label="VAT"
-                        value={`${symbol} ${amount(
-                          row.vat,
-                        )}`}
-                      />
-
-                      <SummaryLine
-                        label="Shipping"
-                        value={`${symbol} ${amount(
-                          row.shipping,
-                        )}`}
-                      />
-
-                      <SummaryLine
-                        label="Discount"
-                        value={`${symbol} ${amount(
-                          row.discount,
-                        )}`}
-                      />
-                    </div>
-                  </div>
-                );
-              },
-            )}
+      {/* NOT INCLUDED */}
+      {excludedCount > 0 ? (
+        <section className="panel" aria-labelledby="report-excluded">
+          <div className="panel-head">
+            <h2 id="report-excluded">Not included in these totals</h2>
+            <span className="pill">{excludedCount} records</span>
           </div>
-        ) : (
-          <div
-            style={{
-              ...panel,
-              padding: 28,
-              marginBottom: 20,
-              textAlign:
-                'center',
-              color: MUTED,
-            }}
-          >
-            No invoices found
-            for this period.
-          </div>
-        )}
-
-        {/* YEAR BREAKDOWN */}
-
-        {period ===
-          'year' &&
-        monthlyBreakdown.length >
-          0 ? (
-          <div
-            style={{
-              ...panel,
-              marginBottom: 22,
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                padding:
-                  '18px 20px',
-                borderBottom:
-                  `1px solid ${BORDER}`,
-              }}
-            >
-              <h3
-                style={{
-                  margin: 0,
-                  color: TEXT,
-                  fontSize: 17,
-                }}
-              >
-                Monthly Breakdown
-              </h3>
-
-              <div
-                style={{
-                  marginTop: 4,
-                  color: MUTED,
-                  fontSize: 12,
-                }}
-              >
-                Monthly totals for{' '}
-                {year}
-              </div>
-            </div>
-
-            <div
-              style={{
-                overflowX:
-                  'auto',
-              }}
-            >
-              <table
-                style={{
-                  width: '100%',
-                  borderCollapse:
-                    'collapse',
-                }}
-              >
-                <thead>
-                  <tr>
-                    <th
-                      style={
-                        tableHeader
-                      }
-                    >
-                      Month
-                    </th>
-
-                    <th
-                      style={
-                        tableHeader
-                      }
-                    >
-                      Currency
-                    </th>
-
-                    <th
-                      style={
-                        tableHeader
-                      }
-                    >
-                      Invoices
-                    </th>
-
-                    <th
-                      style={
-                        tableHeader
-                      }
-                    >
-                      Subtotal
-                    </th>
-
-                    <th
-                      style={
-                        tableHeader
-                      }
-                    >
-                      VAT
-                    </th>
-
-                    <th
-                      style={
-                        tableHeader
-                      }
-                    >
-                      Total
-                    </th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {monthlyBreakdown.map(
-                    (
-                      row,
-                      index,
-                    ) => (
-                      <tr
-                        key={`${row.month}-${row.currency}-${index}`}
-                      >
-                        <td
-                          style={
-                            tableCell
-                          }
-                        >
-                          {
-                            row.month
-                          }
-                        </td>
-
-                        <td
-                          style={
-                            tableCell
-                          }
-                        >
-                          {
-                            row.currency
-                          }
-                        </td>
-
-                        <td
-                          style={
-                            tableCell
-                          }
-                        >
-                          {
-                            row.invoice_count
-                          }
-                        </td>
-
-                        <td
-                          style={
-                            tableCell
-                          }
-                        >
-                          {amount(
-                            row.subtotal,
-                          )}
-                        </td>
-
-                        <td
-                          style={
-                            tableCell
-                          }
-                        >
-                          {amount(
-                            row.vat,
-                          )}
-                        </td>
-
-                        <td
-                          style={{
-                            ...tableCell,
-                            fontWeight: 800,
-                          }}
-                        >
-                          {amount(
-                            row.total,
-                          )}
-                        </td>
-                      </tr>
-                    ),
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ) : null}
-
-        {/* TRANSACTIONS */}
-
-        <div
-          style={{
-            ...panel,
-            overflow: 'hidden',
-          }}
-        >
-          <div
-            style={{
-              padding:
-                '18px 20px',
-              borderBottom:
-                `1px solid ${BORDER}`,
-              display: 'flex',
-              justifyContent:
-                'space-between',
-              alignItems:
-                'center',
-              gap: 12,
-            }}
-          >
-            <div>
-              <h3
-                style={{
-                  margin: 0,
-                  color: TEXT,
-                  fontSize: 17,
-                }}
-              >
-                Transactions
-              </h3>
-
-              <div
-                style={{
-                  marginTop: 4,
-                  color: MUTED,
-                  fontSize: 12,
-                }}
-              >
-                All invoices
-                included in this
-                report
-              </div>
-            </div>
-
-            <div
-              style={{
-                background:
-                  '#f3e7de',
-                color:
-                  BRAND_DARK,
-                borderRadius:
-                  999,
-                padding:
-                  '6px 11px',
-                fontSize: 12,
-                fontWeight: 700,
-              }}
-            >
-              {
-                transactions.length
-              }{' '}
-              transactions
-            </div>
-          </div>
-
-          <div
-            style={{
-              overflowX:
-                'auto',
-            }}
-          >
-            <table
-              style={{
-                width: '100%',
-                borderCollapse:
-                  'collapse',
-                minWidth: 1100,
-              }}
-            >
+          <div className="table-wrap cards">
+            <table>
               <thead>
                 <tr>
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
-                    Date
+                  <th scope="col">Reason</th>
+                  <th scope="col">Currency</th>
+                  <th scope="col" className="num">
+                    Records
                   </th>
-
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
-                    Company
-                  </th>
-
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
-                    Invoice #
-                  </th>
-
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
-                    VAT #
-                  </th>
-
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
-                    Currency
-                  </th>
-
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
-                    Subtotal
-                  </th>
-
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
-                    VAT
-                  </th>
-
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
+                  <th scope="col" className="num">
                     Total
-                  </th>
-
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
-                    Status
-                  </th>
-
-                  <th
-                    style={
-                      tableHeader
-                    }
-                  >
-                    File
                   </th>
                 </tr>
               </thead>
-
               <tbody>
-                {transactions.map(
-                  (
-                    row,
-                    index,
-                  ) => (
-                    <tr
-                      key={`${row.invoice_number}-${index}`}
-                    >
-                      <td
-                        style={
-                          tableCell
-                        }
-                      >
-                        {
-                          row.invoice_date
-                        }
-                      </td>
+                {excluded.map((row) => (
+                  <tr key={`${row.reason}-${row.currency}`}>
+                    <td data-label="Reason">{EXCLUDED_REASON_LABELS[row.reason] || row.reason}</td>
+                    <td data-label="Currency">{row.currency}</td>
+                    <td data-label="Records" className="num">
+                      {row.count}
+                    </td>
+                    <td data-label="Total" className="money num">
+                      {reportMoney(row.total, row.currency)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
 
-                      <td
-                        style={{
-                          ...tableCell,
-                          fontWeight: 600,
-                        }}
-                      >
-                        {
-                          row.company_name
-                        }
-                      </td>
+      {/* BTW PER RATE */}
+      {btw.length ? <BtwPanel btw={btw} label={label} /> : null}
 
-                      <td
-                        style={
-                          tableCell
-                        }
-                      >
-                        {
-                          row.invoice_number
-                        }
-                      </td>
+      {/* MONTHLY BREAKDOWN */}
+      {selection.period !== 'month' && monthlyBreakdown.length > 0 ? (
+        <section className="panel" aria-labelledby="report-breakdown">
+          <div className="panel-head">
+            <h2 id="report-breakdown">Monthly breakdown</h2>
+            <span className="pill">{label}</span>
+          </div>
+          <div className="table-wrap cards">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Month</th>
+                  <th scope="col">Currency</th>
+                  <th scope="col" className="num">
+                    Invoices
+                  </th>
+                  <th scope="col" className="num">
+                    Subtotal
+                  </th>
+                  <th scope="col" className="num">
+                    VAT
+                  </th>
+                  <th scope="col" className="num">
+                    Total
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {monthlyBreakdown.map((row) => (
+                  <tr key={`${row.month}-${row.currency}`}>
+                    <th scope="row" className="mono">
+                      {row.month}
+                    </th>
+                    <td data-label="Currency">{row.currency}</td>
+                    <td data-label="Invoices" className="num">
+                      {row.invoice_count}
+                    </td>
+                    <td data-label="Subtotal" className="money num">
+                      {reportMoney(row.subtotal, row.currency)}
+                    </td>
+                    <td data-label="VAT" className="money num">
+                      {reportMoney(row.vat, row.currency)}
+                    </td>
+                    <td data-label="Total" className="money num strong">
+                      {reportMoney(row.total, row.currency)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
 
-                      <td
-                        style={
-                          tableCell
-                        }
-                      >
-                        {
-                          row.vat_number ||
-                          '—'
-                        }
-                      </td>
+      {/* TRANSACTIONS */}
+      <section className="panel" aria-labelledby="report-transactions">
+        <div className="panel-head">
+          <div>
+            <h2 id="report-transactions">Transactions</h2>
+            <p className="muted">All invoices counted in this report</p>
+          </div>
+          <span className="pill">{transactions.length} transactions</span>
+        </div>
 
-                      <td
-                        style={
-                          tableCell
-                        }
-                      >
-                        {
-                          row.currency
-                        }
+        {transactions.length ? (
+          <div className="table-wrap cards">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Date</th>
+                  <th scope="col">Company</th>
+                  <th scope="col">Invoice #</th>
+                  <th scope="col">VAT #</th>
+                  <th scope="col">Currency</th>
+                  <th scope="col" className="num">
+                    Subtotal
+                  </th>
+                  <th scope="col" className="num">
+                    VAT
+                  </th>
+                  <th scope="col" className="num">
+                    Total
+                  </th>
+                  <th scope="col">Status</th>
+                  <th scope="col">File</th>
+                </tr>
+              </thead>
+              <tbody>
+                {transactions.map((row) => {
+                  const status = row.status || 'unknown';
+                  return (
+                    <tr key={row.id}>
+                      <td data-label="Date" className="mono">
+                        {row.invoice_date}
                       </td>
-
-                      <td
-                        style={
-                          tableCell
-                        }
-                      >
-                        {amount(
-                          row
-                            .subtotal_excl_vat,
-                        )}
+                      <td data-label="Company" className="strong">
+                        <Link href={cfg.detailPath(row.id)}>{row.company_name || 'Unknown'}</Link>
                       </td>
-
-                      <td
-                        style={
-                          tableCell
-                        }
-                      >
-                        {amount(
-                          row.vat_amount,
-                        )}
+                      <td data-label="Invoice #" className="mono">
+                        {row.invoice_number || '—'}
                       </td>
-
-                      <td
-                        style={{
-                          ...tableCell,
-                          fontWeight: 800,
-                        }}
-                      >
-                        {amount(
-                          row.total_amount,
-                        )}
+                      <td data-label="VAT #" className="mono muted">
+                        {row.vat_number || '—'}
                       </td>
-
-                      <td
-                        style={
-                          tableCell
-                        }
-                      >
-                        <span
-                          style={{
-                            display:
-                              'inline-block',
-                            padding:
-                              '4px 8px',
-                            borderRadius:
-                              999,
-                            background:
-                              row.status ===
-                              'success'
-                                ? '#eaf8ef'
-                                : '#f4f4f5',
-                            color:
-                              row.status ===
-                              'success'
-                                ? '#217a3f'
-                                : MUTED,
-                            fontSize: 11,
-                            fontWeight: 700,
-                          }}
-                        >
-                          {row.status ||
-                            '—'}
+                      <td data-label="Currency">{row.currency}</td>
+                      <td data-label="Subtotal" className="money num muted">
+                        {reportMoney(row.subtotal_excl_vat, row.currency)}
+                      </td>
+                      <td data-label="VAT" className="money num muted">
+                        {reportMoney(row.vat_amount, row.currency)}
+                      </td>
+                      <td data-label="Total" className="money num">
+                        {reportMoney(row.total_amount, row.currency)}
+                      </td>
+                      <td data-label="Status">
+                        <span className={badgeClass(status, row.is_duplicate)}>
+                          {row.is_duplicate && status !== 'duplicate' ? `${status} · duplicate` : status}
                         </span>
                       </td>
-
-                      <td
-                        style={
-                          tableCell
-                        }
-                      >
+                      <td data-label="File">
                         {row.google_drive_url ? (
                           <a
-                            href={
-                              row.google_drive_url
-                            }
+                            href={row.google_drive_url}
                             target="_blank"
                             rel="noreferrer"
-                            style={{
-                              color:
-                                '#2457f5',
-                              textDecoration:
-                                'none',
-                              fontWeight: 700,
-                            }}
+                            aria-label={`Open file of invoice ${row.invoice_number || row.id}`}
                           >
                             Open
                           </a>
                         ) : (
-                          '—'
+                          <span className="muted">—</span>
                         )}
                       </td>
                     </tr>
-                  ),
-                )}
-
-                {!transactions.length ? (
-                  <tr>
-                    <td
-                      colSpan={10}
-                      style={{
-                        padding: 30,
-                        textAlign:
-                          'center',
-                        color:
-                          MUTED,
-                      }}
-                    >
-                      No transactions
-                      found.
-                    </td>
-                  </tr>
-                ) : null}
+                  );
+                })}
               </tbody>
             </table>
           </div>
-        </div>
-      </div>
+        ) : (
+          <div className="empty">
+            <strong>No transactions found.</strong>
+            Nothing is counted for {label}.
+          </div>
+        )}
+      </section>
     </Shell>
   );
 }
 
-function SummaryLine({
-  label,
-  value,
-}: {
-  label: string;
-  value: string;
-}) {
-  return (
-    <div
-      style={{
-        display: 'flex',
-        justifyContent:
-          'space-between',
-        alignItems:
-          'center',
-        gap: 10,
-      }}
-    >
-      <span
-        style={{
-          fontSize: 12,
-          color: MUTED,
-        }}
-      >
-        {label}
-      </span>
+function BtwPanel({ btw, label }: { btw: BtwCurrencySummary[]; label: string }) {
+  const unknown = btw.reduce((total, cur) => total + cur.sources.unknown, 0);
+  const fromLines = btw.reduce((total, cur) => total + cur.sources.lines, 0);
 
-      <span
-        style={{
-          fontSize: 12,
-          fontWeight: 700,
-          color: TEXT,
-        }}
-      >
-        {value}
-      </span>
-    </div>
+  return (
+    <section className="panel" aria-labelledby="report-btw">
+      <div className="panel-head">
+        <h2 id="report-btw">VAT (BTW) per rate</h2>
+        <span className="pill">{label}</span>
+      </div>
+
+      <div className="table-wrap cards">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Rate</th>
+              <th scope="col">Currency</th>
+              <th scope="col" className="num">
+                Records
+              </th>
+              <th scope="col" className="num">
+                Base (excl. VAT)
+              </th>
+              <th scope="col" className="num">
+                VAT
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {btw.map((cur) => (
+              <BtwRows key={cur.currency} summary={cur} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <p className="muted report-meta">
+        <span>Mixed-rate invoices are split by their line items ({fromLines} split this way).</span>
+        {unknown > 0 ? (
+          <span>
+            {unknown} {unknown === 1 ? 'record has' : 'records have'} no usable VAT rate and {unknown === 1 ? 'is' : 'are'}{' '}
+            listed under &ldquo;Unknown rate&rdquo;.
+          </span>
+        ) : null}
+      </p>
+    </section>
+  );
+}
+
+function BtwRows({ summary }: { summary: BtwCurrencySummary }) {
+  const { currency } = summary;
+  return (
+    <>
+      {summary.rows.map((row) => (
+        <tr key={`${currency}-${row.rate}`}>
+          <th scope="row">{row.label}</th>
+          <td data-label="Currency">{currency}</td>
+          <td data-label="Records" className="num">
+            {row.count}
+          </td>
+          <td data-label="Base (excl. VAT)" className="money num">
+            {reportMoney(row.base, currency)}
+          </td>
+          <td data-label="VAT" className="money num">
+            {reportMoney(row.vat, currency)}
+          </td>
+        </tr>
+      ))}
+      <tr className="report-total">
+        <th scope="row">Total {currency}</th>
+        <td data-label="Currency">{currency}</td>
+        <td data-label="Records" className="num" />
+        <td data-label="Base (excl. VAT)" className="money num">
+          {reportMoney(summary.totalBase, currency)}
+        </td>
+        <td data-label="VAT" className="money num">
+          {reportMoney(summary.totalVat, currency)}
+        </td>
+      </tr>
+      {summary.difference !== 0 ? (
+        <tr className="report-diff">
+          <th scope="row">
+            Difference to the period VAT total ({reportMoney(summary.periodVat, currency)})
+          </th>
+          <td data-label="Currency">{currency}</td>
+          <td data-label="Records" className="num" />
+          <td data-label="Base (excl. VAT)" className="num" />
+          <td data-label="Difference" className="money num">
+            {reportMoney(summary.difference, currency)}
+          </td>
+        </tr>
+      ) : null}
+    </>
   );
 }

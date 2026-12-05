@@ -1,0 +1,152 @@
+{
+  "name": "DB Migrations v2",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "7bb0f427-310d-49af-9c60-1cf33dca6c24",
+      "name": "▶️ Run Migrations (manual only)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Read-only state report for 002_phase3 (DB Migrations v2 runs it before and after).\nSELECT\n  (SELECT count(*) FROM invoices)::int AS invoices,\n  (SELECT COALESCE(jsonb_object_agg(s, n ORDER BY s), '{}'::jsonb)\n     FROM (SELECT COALESCE(status::text, '(null)') AS s, count(*)::int AS n FROM invoices GROUP BY 1) x)\n    AS invoices_per_status,\n  (SELECT count(*) FROM invoices WHERE status = 'sending')::int AS invoices_sending,\n  (SELECT count(*) FROM information_schema.columns\n    WHERE table_schema = 'public' AND table_name = 'invoices'\n      AND column_name IN ('subtotal_excl_vat', 'vat_amount', 'discount_amount', 'due_date_source',\n                          'payment_method', 'payment_note', 'sending_started_at'))::int AS invoices_phase3_columns_of_7,\n  to_regclass('public.crm_users') IS NOT NULL AS has_crm_users,\n  to_regclass('public.crm_audit_log') IS NOT NULL AS has_crm_audit_log,\n  to_regclass('public.accounting_period_locks') IS NOT NULL AS has_accounting_period_locks,\n  to_regclass('public.invoice_records') IS NOT NULL AS has_invoice_records,\n  (SELECT count(*) = 3 FROM information_schema.columns\n    WHERE table_schema = 'public' AND table_name = 'invoice_records'\n      AND column_name IN ('voided_at', 'voided_by', 'void_reason')) AS invoice_records_has_void_columns,\n  to_regclass('public.bank_invoice_records') IS NOT NULL AS has_bank_invoice_records,\n  (SELECT count(*) = 3 FROM information_schema.columns\n    WHERE table_schema = 'public' AND table_name = 'bank_invoice_records'\n      AND column_name IN ('voided_at', 'voided_by', 'void_reason')) AS bank_invoice_records_has_void_columns,\n  CASE WHEN to_regclass('public.schema_migrations') IS NULL THEN 'schema_migrations table missing'\n       ELSE array_to_string(xpath('//v/text()', query_to_xml(\n         'SELECT version || '' (applied '' || to_char(applied_at AT TIME ZONE ''Europe/Amsterdam'', ''YYYY-MM-DD HH24:MI'') || '')'' AS v FROM schema_migrations ORDER BY version',\n         false, false, ''))::text[], ', ')\n  END AS schema_migrations;",
+        "options": {}
+      },
+      "id": "a55e35bd-c5bc-4080-93c8-9c7187f7a54a",
+      "name": "📋 Report Before",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- 002_phase3 builds on 001_phase1 (schema_migrations, invoice_events). Stop with a clear message if it is missing.\nDO $$\nBEGIN\n  IF to_regclass('public.schema_migrations') IS NULL\n     OR NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = '001_phase1') THEN\n    RAISE EXCEPTION 'DB migration 001_phase1 is not applied. Run the n8n workflow \"DB Migrations v1\" first.';\n  END IF;\nEND $$;\nSELECT true AS migration_001_present;",
+        "options": {}
+      },
+      "id": "062c7e3e-797c-4350-b2d7-660c9a5b3a63",
+      "name": "🧪 Require 001_phase1",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        480,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- 002_phase3: schema for Phase 3 (CRM features), main v43 (outbox + VAT), reminder v9 (paid details),\n-- Mollie v12 and named CRM users.\n--\n-- Run it once with the n8n \"DB Migrations v2\" workflow (manual trigger), after 001_phase1.\n-- Idempotent: every statement is IF NOT EXISTS / ON CONFLICT, so running it again changes nothing.\n-- The whole text is sent as one simple query, so Postgres runs it in one implicit transaction:\n-- if any statement fails, nothing is applied. Do not add BEGIN/COMMIT.\n-- Additive only: no column or table is dropped, so the Phase 1 flows keep working with it.\n\n-- Customer invoices -----------------------------------------------------------------------------\nALTER TABLE invoices\n  -- VAT split extracted by the main flow (v43 stores it; older rows stay NULL = unknown)\n  ADD COLUMN IF NOT EXISTS subtotal_excl_vat NUMERIC(12,2),\n  ADD COLUMN IF NOT EXISTS vat_amount NUMERIC(12,2),\n  ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(12,2),\n  -- where due_date came from: 'invoice', 'invoice_term_<N>', 'default_<N>_days'\n  ADD COLUMN IF NOT EXISTS due_date_source TEXT,\n  -- how a paid invoice was paid: 'mollie', 'bank', 'cash', 'upfront', 'other'; and an optional note\n  ADD COLUMN IF NOT EXISTS payment_method TEXT,\n  ADD COLUMN IF NOT EXISTS payment_note TEXT,\n  -- outbox: set when main v43 writes the row with status 'sending' before e-mailing the customer\n  ADD COLUMN IF NOT EXISTS sending_started_at TIMESTAMPTZ;\n\nCREATE INDEX IF NOT EXISTS idx_invoices_status_sending\n  ON invoices (sending_started_at) WHERE status = 'sending';\n\n-- Named CRM users -------------------------------------------------------------------------------\n-- The env login (CRM_USERNAME / CRM_PASSWORD) keeps working as a built-in admin, so nobody is\n-- locked out before the first user is created. password_hash is 'scrypt$N$r$p$salt$hash' (base64url).\nCREATE TABLE IF NOT EXISTS crm_users (\n  username        TEXT PRIMARY KEY CHECK (username ~ '^[a-z0-9._-]{2,40}$'),\n  display_name    TEXT,\n  role            TEXT NOT NULL CHECK (role IN ('admin', 'operator', 'accountant')),\n  password_hash   TEXT NOT NULL,\n  active          BOOLEAN NOT NULL DEFAULT true,\n  -- bumped on password change / disable: older sessions of this user stop working\n  session_version INTEGER NOT NULL DEFAULT 1,\n  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),\n  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),\n  last_login_at   TIMESTAMPTZ\n);\n\n-- Audit for everything that is not a customer invoice (those use invoice_events):\n-- accounting record edits/voids, period locks, user management.\nCREATE TABLE IF NOT EXISTS crm_audit_log (\n  id         BIGSERIAL PRIMARY KEY,\n  area       TEXT NOT NULL,          -- 'goods', 'expenses', 'period_lock', 'users'\n  entity_id  TEXT,                   -- record id, period ('2026-Q3') or username\n  action     TEXT NOT NULL,          -- 'edit', 'void', 'unvoid', 'clear_duplicate', 'lock', 'unlock', 'create', ...\n  actor      TEXT,                   -- 'crm:<username>' or 'n8n:<flow>'\n  details    JSONB NOT NULL DEFAULT '{}'::jsonb,\n  created_at TIMESTAMPTZ NOT NULL DEFAULT now()\n);\nCREATE INDEX IF NOT EXISTS idx_crm_audit_log_entity ON crm_audit_log (area, entity_id, created_at DESC);\n\n-- Accounting period locks: a locked quarter can no longer be edited, voided or deleted in the CRM.\nCREATE TABLE IF NOT EXISTS accounting_period_locks (\n  period     TEXT PRIMARY KEY CHECK (period ~ '^[0-9]{4}-Q[1-4]$'),\n  locked_at  TIMESTAMPTZ NOT NULL DEFAULT now(),\n  locked_by  TEXT,\n  note       TEXT\n);\n\n-- Goods / expense records: soft delete (\"void\"). Only when the tables live in this database\n-- (the CRM can point TAX_/BANK_DATABASE_URL elsewhere; then run these ALTERs there by hand).\nDO $$\nBEGIN\n  IF to_regclass('public.invoice_records') IS NOT NULL THEN\n    ALTER TABLE invoice_records\n      ADD COLUMN IF NOT EXISTS voided_at TIMESTAMPTZ,\n      ADD COLUMN IF NOT EXISTS voided_by TEXT,\n      ADD COLUMN IF NOT EXISTS void_reason TEXT;\n  END IF;\n  IF to_regclass('public.bank_invoice_records') IS NOT NULL THEN\n    ALTER TABLE bank_invoice_records\n      ADD COLUMN IF NOT EXISTS voided_at TIMESTAMPTZ,\n      ADD COLUMN IF NOT EXISTS voided_by TEXT,\n      ADD COLUMN IF NOT EXISTS void_reason TEXT;\n  END IF;\nEND $$;\n\nINSERT INTO schema_migrations (version, notes)\nVALUES ('002_phase3', 'invoice VAT + payment details + outbox, crm_users, crm_audit_log, period locks, void columns')\nON CONFLICT (version) DO NOTHING;\n\nSELECT true AS migration_002_applied;\n",
+        "options": {}
+      },
+      "id": "76e1c0d8-cea8-40a9-bbd2-2e255908a31c",
+      "name": "🧱 Apply 002_phase3",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        720,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Read-only state report for 002_phase3 (DB Migrations v2 runs it before and after).\nSELECT\n  (SELECT count(*) FROM invoices)::int AS invoices,\n  (SELECT COALESCE(jsonb_object_agg(s, n ORDER BY s), '{}'::jsonb)\n     FROM (SELECT COALESCE(status::text, '(null)') AS s, count(*)::int AS n FROM invoices GROUP BY 1) x)\n    AS invoices_per_status,\n  (SELECT count(*) FROM invoices WHERE status = 'sending')::int AS invoices_sending,\n  (SELECT count(*) FROM information_schema.columns\n    WHERE table_schema = 'public' AND table_name = 'invoices'\n      AND column_name IN ('subtotal_excl_vat', 'vat_amount', 'discount_amount', 'due_date_source',\n                          'payment_method', 'payment_note', 'sending_started_at'))::int AS invoices_phase3_columns_of_7,\n  to_regclass('public.crm_users') IS NOT NULL AS has_crm_users,\n  to_regclass('public.crm_audit_log') IS NOT NULL AS has_crm_audit_log,\n  to_regclass('public.accounting_period_locks') IS NOT NULL AS has_accounting_period_locks,\n  to_regclass('public.invoice_records') IS NOT NULL AS has_invoice_records,\n  (SELECT count(*) = 3 FROM information_schema.columns\n    WHERE table_schema = 'public' AND table_name = 'invoice_records'\n      AND column_name IN ('voided_at', 'voided_by', 'void_reason')) AS invoice_records_has_void_columns,\n  to_regclass('public.bank_invoice_records') IS NOT NULL AS has_bank_invoice_records,\n  (SELECT count(*) = 3 FROM information_schema.columns\n    WHERE table_schema = 'public' AND table_name = 'bank_invoice_records'\n      AND column_name IN ('voided_at', 'voided_by', 'void_reason')) AS bank_invoice_records_has_void_columns,\n  CASE WHEN to_regclass('public.schema_migrations') IS NULL THEN 'schema_migrations table missing'\n       ELSE array_to_string(xpath('//v/text()', query_to_xml(\n         'SELECT version || '' (applied '' || to_char(applied_at AT TIME ZONE ''Europe/Amsterdam'', ''YYYY-MM-DD HH24:MI'') || '')'' AS v FROM schema_migrations ORDER BY version',\n         false, false, ''))::text[], ', ')\n  END AS schema_migrations;",
+        "options": {}
+      },
+      "id": "7555fe32-c7fc-4e9b-8d25-0845eddbc650",
+      "name": "📋 Report After",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        960,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "▶️ Run Migrations (manual only)": {
+      "main": [
+        [
+          {
+            "node": "📋 Report Before",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📋 Report Before": {
+      "main": [
+        [
+          {
+            "node": "🧪 Require 001_phase1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧪 Require 001_phase1": {
+      "main": [
+        [
+          {
+            "node": "🧱 Apply 002_phase3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧱 Apply 002_phase3": {
+      "main": [
+        [
+          {
+            "node": "📋 Report After",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Amsterdam",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "tlq1t5NfS1VcowDT"
+  }
+}

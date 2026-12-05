@@ -1,10 +1,17 @@
+import { redirect } from 'next/navigation';
 import { Shell } from '../../components/Shell';
 import { UploadForm } from './upload-form';
 import { uploadMaxMb } from '@/lib/tax-upload';
+import { can } from '@/lib/permissions';
+import { getCurrentUser } from '@/lib/session-server';
 
 export const dynamic = 'force-dynamic';
 
-export default function TaxUploadPage() {
+export default async function TaxUploadPage() {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login?next=%2Ftax%2Fupload');
+  if (!can(user.role, 'accounting.upload')) redirect('/?denied=1');
+
   const configured = Boolean(
     process.env.N8N_UPLOAD_WEBHOOK_URL,
   );

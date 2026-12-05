@@ -5,7 +5,8 @@ import {
   NextResponse,
 } from 'next/server';
 
-import { publicErrorMessage } from '@/lib/errors';
+import { publicErrorMessage, publicErrorStatus } from '@/lib/errors';
+import { requirePermission } from '@/lib/session-server';
 import {
   UPLOAD_MAX_FILES,
   UPLOAD_TYPES_LABEL,
@@ -59,6 +60,18 @@ export async function POST(
       },
     );
   };
+
+  // The middleware already checks the role in the token; this also refuses disabled users.
+  try {
+    await requirePermission('accounting.upload');
+  } catch (error) {
+    const status = publicErrorStatus(error);
+    return fail(
+      publicErrorMessage(error, 'You do not have permission to upload invoices', 'tax-upload auth'),
+      status === 500 ? 403 : status,
+      'forbidden',
+    );
+  }
 
   const webhook =
     process.env

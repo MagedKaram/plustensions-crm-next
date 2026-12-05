@@ -2,7 +2,7 @@ import { Pool } from 'pg';
 import { UserFacingError } from './errors';
 
 declare global {
-  // eslint-disable-next-line no-var
+   
   var __crmPool: Pool | undefined;
 }
 
