@@ -114,3 +114,14 @@ Main v41، Reminder v6، Mollie v11، Delete v5، Accounting Delete v1.
 **الملف:** `n8n json/phase1/Invoice Reminder - v7 Result To CRM.json`. نفس مسار الـ webhook، فلازم v6 يتوقف قبل v7.
 **الـ CRM:** `lib/n8n.ts` و `app/api/actions/route.ts`. الـ CRM الجديد بيشتغل مع v6 كمان (بيرجع للطريقة القديمة)، و v7 بيشتغل مع الـ CRM القديم (الـ CRM القديم بيتجاهل الرد ويبص على الداتابيز). يعني ترتيب الـ deploy مش مهم.
 **الرجوع:** Deactivate v7 و Activate v6.
+
+### اتركّب يوم 5 ديسمبر 2026
+| الفلو | ID | الحالة |
+|---|---|---|
+| Reminder v7 Result To CRM | `iknnImAQPi3MiipC` | شغال، والـ Error workflow متظبط عليه |
+| Reminder v6 Mollie Check Before Resend | `HwlO56CR7jK44apW` | متوقف (للرجوع) |
+
+- **اختبار طلب جاي من الـ CRM** (من غير secret): الرد وصل بعد 2.5 ثانية: `outcome: invalid`، والسبب `invalid secret`.
+- **اختبار طلب جاي من Telegram:** الرد الفوري `{ok:true, accepted:true}` وصل، والتنفيذ كمّل بعده عادي.
+- **مشكلة اتصلحت أثناء التركيب:** أول نسخة كانت بتبعت status code للرد الفوري كنص ("200") بدل رقم، و n8n رفضه. لمدة دقيقتين تقريباً (17:39 لـ 17:41)، زراير Telegram كان الـ bridge بتاعها بياخد خطأ، بس الأمر نفسه كان بيتنفذ.
+- **لسه ماتجربش:** Resend و Snooze و Mark paid حقيقيين من الـ CRM الجديد بعد الـ deploy.

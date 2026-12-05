@@ -2337,14 +2337,14 @@
                 "type": "boolean",
                 "operation": "equals"
               },
-              "id": "fa61010b-7eb6-42cd-85a6-78e968c45252"
+              "id": "1eaaa7f0-1641-40a7-8902-48501437cb0a"
             }
           ],
           "combinator": "and"
         },
         "options": {}
       },
-      "id": "79049c81-b2a7-4e27-b743-918c0f66e111",
+      "id": "7af110f5-5381-4784-bbe1-c1f1bd924c40",
       "name": "🔀 Called By CRM?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
@@ -2358,10 +2358,10 @@
         "respondWith": "json",
         "responseBody": "={{ { ok: true, accepted: true } }}",
         "options": {
-          "responseCode": "=200"
+          "responseCode": 200
         }
       },
-      "id": "f06d4b95-a03d-4971-b3bb-72cdc9d458d5",
+      "id": "fd0d0119-db3e-4f05-8b83-e416a955c815",
       "name": "📤 Respond Accepted (Telegram)",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.4,
@@ -2374,7 +2374,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"invalid\", message: \"The request was rejected by n8n.\", reason: inv.invalid_reason };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "d72d389f-c0ff-44b3-86c7-bf1de7f6389b",
+      "id": "39281b2b-4272-4498-8376-54ed031e6cc6",
       "name": "🧾 Result: Invalid",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2387,7 +2387,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"blocked\", message: \"The action was not run: the invoice is not pending, or this action was already used or expired.\", reason: inv.action_block_reason };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "92b577c5-ae1d-4539-89bc-a8010491ed57",
+      "id": "36fa08ac-8520-4665-82c7-93d0059f59a5",
       "name": "🧾 Result: Blocked Claim",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2400,7 +2400,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"blocked\", message: \"No reminder was sent: the customer email is missing, invalid or excluded.\", reason: inv.reminder_email_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "31919508-1fa6-4403-89c6-7277ea6e3af1",
+      "id": "8d75c3d7-7df7-4992-ac82-d84b4597573b",
       "name": "🧾 Result: Blocked Email",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2413,7 +2413,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"blocked\", message: \"No reminder was sent: the invoice has no saved PDF.\", reason: 'missing_pdf' };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "439e7aaa-20d7-49fb-9796-e69e36937d3e",
+      "id": "9f185844-8f8e-4f13-bb10-44fdb14a0332",
       "name": "🧾 Result: Blocked PDF",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2426,7 +2426,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst apiError = inv.mollie_resend_check === 'api_error';\nconst result = { ok: false, outcome: 'blocked',\n  message: apiError ? 'No reminder was sent: Mollie could not be checked. Try again later.'\n                    : 'No reminder was sent: Mollie shows a payment that needs a manual check.',\n  reason: inv.mollie_resend_check_reason || inv.mollie_resend_check };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "c1999229-b097-4a0f-a333-53983bae2382",
+      "id": "91f168d7-6a28-4d55-8791-6774542222d1",
       "name": "🧾 Result: Blocked Mollie",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2439,7 +2439,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst okDb = inv.mollie_paid_db_ok === true;\nconst result = okDb\n  ? { ok: true, outcome: 'already_paid', message: 'The customer already paid in Mollie. The invoice is now marked paid and no reminder was sent.', reason: null }\n  : { ok: false, outcome: 'failed', message: 'The customer already paid in Mollie, but marking the invoice paid failed. No reminder was sent.', reason: inv.mollie_paid_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "98db1afb-8091-476e-8f25-c97a75c76421",
+      "id": "7110a1bb-5797-4017-a926-b0d9d097bfe7",
       "name": "🧾 Result: Already Paid",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2452,7 +2452,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"No reminder was sent: a new Mollie payment link could not be created.\", reason: inv.mollie_create_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "1a8d8515-f05d-488c-aa02-00fbd1515699",
+      "id": "794e2a3d-9e4e-4af9-9e23-572a1fe9a0a8",
       "name": "🧾 Result: Mollie Link Failed",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2465,7 +2465,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"No reminder was sent: the new Mollie link could not be saved.\", reason: inv.new_link_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "ad0e0c43-fc09-4172-b131-28cf3235eeea",
+      "id": "34918be6-da96-44fd-bdc0-02247580c3c3",
       "name": "🧾 Result: Link DB Failed",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2478,7 +2478,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"No reminder was sent: the invoice PDF could not be downloaded from Google Drive.\", reason: inv.pdf_download_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "f54b9c04-e206-4033-8875-f38e4b32447d",
+      "id": "73a60229-1392-447f-9ae3-a325a56d5a14",
       "name": "🧾 Result: PDF Download Failed",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2491,7 +2491,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"The reminder email could not be sent.\", reason: inv.email_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "13ea4dc5-38fb-44a9-bd92-85501f082ab8",
+      "id": "9f5519bb-3407-4c11-a636-070439b8d379",
       "name": "🧾 Result: Email Failed",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2504,7 +2504,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: true, outcome: \"sent\", message: \"Reminder sent.\", reason: null };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "50131a4b-d32c-40fd-8824-5622d31d2426",
+      "id": "b0ab0650-4d51-4ae3-b66a-76398a0abe4b",
       "name": "🧾 Result: Sent",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2517,7 +2517,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"sent_db_failed\", message: \"The reminder email WAS sent, but the CRM record could not be updated. Do not press Resend again; check the invoice first.\", reason: inv.reminder_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "271bd9a8-e1c0-485b-8d8f-88c5e9789a38",
+      "id": "150c65f6-2412-4509-93e3-a71dcb8068aa",
       "name": "🧾 Result: Sent DB Failed",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2530,7 +2530,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: true, outcome: \"snoozed\", message: \"Snoozed for 7 days.\", reason: null };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "cb020ea8-433d-4463-8e32-b23a02490595",
+      "id": "334dcfde-1d0b-445a-b52b-c416652ddd23",
       "name": "🧾 Result: Snoozed",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2543,7 +2543,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"Snooze could not be saved.\", reason: inv.snooze_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "37f7f6bc-7917-4af8-b6b6-6c62e0013ff2",
+      "id": "623d1225-1aee-4054-86ac-3565a55e0c89",
       "name": "🧾 Result: Snooze Failed",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2556,7 +2556,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: true, outcome: \"paid\", message: \"Marked paid.\", reason: null };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "0df0d5d0-7a64-48eb-951f-5231f081066a",
+      "id": "287902be-3e21-41e1-b01c-c786c407369b",
       "name": "🧾 Result: Paid",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2569,7 +2569,7 @@
       "parameters": {
         "jsCode": "// v7: what the CRM gets back for this ending.\nconst inv = $input.first()?.json || {};\nlet p = {};\ntry { p = $('🧾 Parse Reminder Action').first().json || {}; } catch (e) {}\nconst result = { ok: false, outcome: \"failed\", message: \"Mark paid could not be saved.\", reason: inv.manual_paid_db_error };\nconst reason = result.reason === null || result.reason === undefined || result.reason === '' ? null : String(result.reason).slice(0, 400);\nreturn [{ json: {\n  ok: result.ok, action: p.action || inv.action || null, invoice_number: p.invoice_number || inv.invoice_number || null,\n  outcome: result.outcome, message: result.message, reason,\n  statusCode: 200,\n  from_crm: !String(p.callback_chat_id ?? inv.callback_chat_id ?? '').trim(),\n} }];"
       },
-      "id": "8ea064fd-2822-4135-b183-6d7f452a8f33",
+      "id": "882808eb-e3ee-4324-be19-245f14365a5a",
       "name": "🧾 Result: Paid Failed",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -2595,14 +2595,14 @@
                 "type": "boolean",
                 "operation": "equals"
               },
-              "id": "fb9b54c4-7380-4cdd-88b6-1661040b1d55"
+              "id": "d3a6f6b3-9f77-4797-a041-5523db9709ba"
             }
           ],
           "combinator": "and"
         },
         "options": {}
       },
-      "id": "e0bb0d61-e387-4f26-9b28-f802acea75d4",
+      "id": "6084e97d-419a-4105-9dd4-a7562456c4f6",
       "name": "🔀 Respond To CRM?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
@@ -2619,7 +2619,7 @@
           "responseCode": "={{ $json.statusCode || 200 }}"
         }
       },
-      "id": "4413f174-927c-49f1-87b1-1b6edc8bf07b",
+      "id": "47a637bd-5926-40ab-8d82-21f7b75e30f6",
       "name": "📤 Respond With Result",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.4,
