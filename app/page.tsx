@@ -10,6 +10,7 @@ import {
   invoiceNumberSortExpression,
   invoiceOptionalColumns,
   noEmailExpression,
+  maxCustomerReminders,
   overdueExpression,
 } from '@/lib/schema';
 import type { DbTimestamp, Invoice } from '@/lib/types';
@@ -292,6 +293,7 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
     return `/?${next.toString()}`;
   };
 
+  const maxReminders = maxCustomerReminders();
   const maxStatus = Math.max(...statusStats.map((r) => Number(r.count)), 1);
   const maxMonth = Math.max(...monthlyStats.map((r) => Number(r.total_amount)), 1);
   const collection = Number(stats.total) ? Math.round((Number(stats.paid) / Number(stats.total)) * 100) : 0;
@@ -412,8 +414,8 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
                   <td><span className={statusClass(invoice.status)}>{invoice.status || 'unknown'}</span>
                     {invoice.is_overdue ? <span className="sub"><span className="badge failed" title={invoice.no_email ? 'Past due. Saved without email: nothing is sent to the customer; you get a "paid or not?" Telegram check.' : 'Past due date'}>Overdue · {Number(invoice.days_overdue || 0)} d</span></span> : null}</td>
                   <td>{paymentStatus(invoice)}{invoice.mollie_checkout ? <span className="sub">Expires: {dateTime(invoice.payment_link_expires_at)}</span> : null}</td>
-                  <td>{invoice.no_email ? <><span className="muted" title="No customer reminders (no email). You get a Telegram &quot;paid or not?&quot; check after the due date.">Telegram check only</span><span className="sub">Next admin: {dateTime(invoice.next_admin_reminder_at)}</span></> : <>Count: {invoice.reminder_count || 0}<span className="sub">Next admin: {dateTime(invoice.next_admin_reminder_at)}</span></>}</td>
-                  <td><InvoiceActions invoiceNumber={invoice.invoice_number} status={invoice.status} noEmail={Boolean(invoice.no_email)} />
+                  <td>{invoice.no_email ? <><span className="muted" title="No customer reminders (no email). You get a Telegram &quot;paid or not?&quot; check after the due date.">Telegram check only</span><span className="sub">Next admin: {dateTime(invoice.next_admin_reminder_at)}</span></> : <>Count: {invoice.reminder_count || 0}{String(invoice.status || '').toLowerCase() === 'pending' && Number(invoice.reminder_count || 0) >= maxReminders ? <span className="sub"><Link className="badge failed" href="/accountant" title="All reminders sent: no more automatic prompts. Listed under Accountant follow-up.">Accountant</Link></span> : <span className="sub">Next admin: {dateTime(invoice.next_admin_reminder_at)}</span>}</>}</td>
+                  <td><InvoiceActions invoiceNumber={invoice.invoice_number} status={invoice.status} noEmail={Boolean(invoice.no_email)} maxRemindersReached={!invoice.no_email && Number(invoice.reminder_count || 0) >= maxReminders} />
                     <span className="sub">{invoice.drive_file_url ? <a href={invoice.drive_file_url} target="_blank" rel="noopener">PDF</a> : 'No PDF'}</span></td>
                 </tr>
               ))}
