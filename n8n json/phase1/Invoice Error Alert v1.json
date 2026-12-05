@@ -1,0 +1,85 @@
+{
+  "name": "Invoice Error Alert v1",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "485b5128-f6c5-4a80-9fa7-a0b92140337a",
+      "name": "🚨 Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs when a workflow that names this one as its Error Workflow fails in production.\n// Payload shape: https://docs.n8n.io/flow-logic/error-handling/  (execution.* or, when the trigger\n// itself failed, trigger.*). The message is plain text: no parse mode, so nothing can break it.\nconst d = $input.first().json || {};\nconst ex = d.execution || {};\nconst trig = d.trigger || {};\nconst wf = d.workflow || {};\nconst err = ex.error || trig.error || {};\n\nfunction scrub(v) {\n  return String(v ?? '')\n    .replace(/Bearer\\s+[A-Za-z0-9._~+\\/=-]+/gi, 'Bearer <redacted>')\n    .replace(/\\b(?:live|test|access)_[A-Za-z0-9]{8,}\\b/g, '<redacted>')\n    .replace(/Basic\\s+[A-Za-z0-9+\\/=]{8,}/gi, 'Basic <redacted>')\n    .replace(/\\bya29\\.[A-Za-z0-9._-]+/g, '<redacted>')\n    .replace(/:\\/\\/[^\\s:@\\/]+:[^\\s@\\/]+@/g, '://<redacted>@')\n    .replace(/bot\\d+:[A-Za-z0-9_-]+/g, 'bot<redacted>')\n    .replace(/(password|secret|token|apikey|api_key)([\"'\\s:=]+)[^\\s\"',}]+/gi, '$1$2<redacted>');\n}\n\nconst workflowName = wf.name || 'Unknown workflow';\nconst node = ex.lastNodeExecuted || err.node?.name || '—';\nconst rawMessage = err.message || err.description || err.cause?.message\n  || (err.context && Object.keys(err.context).length ? JSON.stringify(err.context) : '')\n  || 'No error message';\nconst message = scrub(rawMessage).slice(0, 600);\nconst description = err.description && err.description !== err.message ? scrub(err.description).slice(0, 300) : '';\n\n// Do not flood the chat: the same workflow + node + message is reported once per 10 minutes.\nconst state = $getWorkflowStaticData('global');\nstate.seen = state.seen || {};\nconst now = Date.now();\nfor (const [k, t] of Object.entries(state.seen)) if (now - t > 60 * 60 * 1000) delete state.seen[k];\nconst key = [wf.id || workflowName, node, message.slice(0, 120)].join('|');\nif (state.seen[key] && now - state.seen[key] < 10 * 60 * 1000) return [];\nstate.seen[key] = now;\n\nconst isMain = /Email First|Paid Upfront|Invoice - /i.test(workflowName) && !/Reminder|Delete|Mollie/i.test(workflowName);\nconst lines = [\n  '🚨 n8n workflow failed',\n  '',\n  'Workflow: ' + workflowName,\n  'Step: ' + node,\n  'Error: ' + message,\n  description ? 'Details: ' + description : null,\n  ex.id ? 'Execution: ' + ex.id + (ex.mode ? ' (' + ex.mode + ')' : '') : null,\n  ex.url ? ex.url : null,\n  ex.retryOf ? 'Retry of execution ' + ex.retryOf : null,\n  isMain ? '' : null,\n  isMain ? 'If this was an invoice upload, it was not finished. The invoice lock clears by itself within 15 minutes; then send the invoice again.' : null,\n].filter((l) => l !== null);\n\nconst chatId = String($env.ADMIN_CHAT_ID || '').trim();\nif (!chatId) throw new Error('ADMIN_CHAT_ID is not set, so the error alert cannot be sent');\nreturn [{ json: { telegram_chat_id: chatId, telegram_text: lines.join('\\n').slice(0, 3900) } }];"
+      },
+      "id": "317c51ff-5c4e-45af-8597-712d9dbdc182",
+      "name": "🧾 Build Error Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "1db9e3bc-563f-4cc9-bf00-13cfa836da3d",
+      "name": "📲 Telegram: Error Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        480,
+        0
+      ],
+      "webhookId": "daa0c0a4-0ca0-48cf-92d4-a0c000f31d03",
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "🚨 Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "🧾 Build Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Build Error Alert": {
+      "main": [
+        [
+          {
+            "node": "📲 Telegram: Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Amsterdam",
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}
