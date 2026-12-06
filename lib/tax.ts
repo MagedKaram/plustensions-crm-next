@@ -13,7 +13,7 @@ import {
   type AccountingRecord,
 } from './accounting/records';
 import type { RecordFilters } from './accounting/sql';
-import { getAccountingOverview } from './accounting/stats';
+import { getAccountingOverview, getMonthTotalsSince, getRangeTotals } from './accounting/stats';
 
 export { taxQuery } from './accounting/db';
 export { TAX_TABLE } from './accounting/kinds';
@@ -57,4 +57,14 @@ export function deleteTaxInvoice(id: number, actor?: string) {
 /** Same filters as the Goods Invoices list, every matching row (no page limit). */
 export function getTaxExportRows(filters: RecordFilters = {}) {
   return getExportRows(GOODS, filters);
+}
+
+/** Goods totals per currency (count, total, VAT) for invoice dates in [from, to). */
+export function getGoodsRangeTotals(mode: IncludeMode, from: string, to: string) {
+  return getRangeTotals(GOODS, mode, from, to);
+}
+
+/** Goods totals per month and currency for invoice dates on or after `from` (YYYY-MM-DD). */
+export function getGoodsMonthTotals(mode: IncludeMode, from: string) {
+  return getMonthTotalsSince(GOODS, mode, from);
 }

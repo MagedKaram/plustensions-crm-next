@@ -1,0 +1,194 @@
+/* Styles for the money-in pages (UI refresh). Uses the tokens and components in app/globals.css.
+   Every selector starts with an .mi- class, so nothing leaks into other pages. */
+
+/* ---- Shared bits ------------------------------------------------------------------------------ */
+.mi-unknown { font-weight: 400; }
+.mi-lines { display: flex; flex-direction: column; gap: 1px; }
+.num .mi-lines { align-items: flex-end; }
+.mi-lines.is-late .money { color: var(--danger); }
+.kpi-hint .mi-lines.sub { margin-top: 4px; }
+.mi-quiet-link { color: var(--muted); font-weight: 500; }
+.mi-quiet-link:hover { color: var(--copper); }
+.mi-row-links { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+.mi-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mi-contact { display: inline-flex; flex-wrap: wrap; gap: 2px 18px; }
+.mi-contact a { font-weight: 500; }
+.mi-phone-only { display: none; }
+
+/* List panels (panel.flush with tabs or search in the head and a borderless table under it) */
+.mi-list-head { padding: 16px 16px 0; margin-bottom: 12px; align-items: center; }
+.panel.flush > .mi-list-head { padding: 16px 16px 0; }
+.mi-flush-table { border: 0; border-radius: 0; border-top: 1px solid var(--line-2); }
+.panel .mi-flush-table { border-radius: 0; }
+.mi-inset { margin: 12px 16px; }
+.result-meta.mi-inset { margin: 12px 16px 14px; }
+.mi-search { flex: 1 1 320px; justify-content: flex-end; }
+.mi-search .search-field { flex: 1 1 260px; max-width: 380px; }
+
+/* ---- Invoice detail ------------------------------------------------------------------------- */
+.mi-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; padding: 20px 22px; }
+.mi-summary-main { flex: 1 1 320px; min-width: 0; }
+.mi-amount { font-size: 34px; font-weight: 650; letter-spacing: -.025em; line-height: 1.15; margin: 12px 0 6px; font-variant-numeric: tabular-nums; }
+.mi-summary-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; font-size: 14px; }
+.mi-summary-actions { flex: 0 1 auto; margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 100%; }
+.mi-summary-actions .invoice-actions { flex-wrap: wrap; justify-content: flex-end; }
+.mi-summary-actions .sub { text-align: right; }
+.mi-summary-note { flex: 1 1 100%; margin: 0; }
+.mi-facts .panel-head { margin-bottom: 6px; align-items: center; }
+.mi-facts .dl dd .sub { margin-top: 2px; }
+.mi-total { font-size: 15px; }
+.mi-handoff-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.mi-handoff { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.mi-handoff-cell .mi-handoff { align-items: flex-start; }
+
+/* Vertical history list */
+.mi-timeline { list-style: none; margin: 0; padding: 0; }
+.mi-event { position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 0 10px; padding-bottom: 16px; }
+.mi-event:last-child { padding-bottom: 0; }
+.mi-event::before {
+  content: ""; position: absolute; left: 5px; top: 16px; bottom: -2px; width: 2px; border-radius: 2px; background: var(--line-2);
+}
+.mi-event:last-child::before { display: none; }
+.mi-dot {
+  width: 12px; height: 12px; margin-top: 4px; border-radius: 50%; background: var(--surface);
+  border: 2px solid var(--line-strong); position: relative;
+}
+.mi-event.is-good .mi-dot { background: var(--success); border-color: var(--success); }
+.mi-event.is-bad .mi-dot { background: var(--danger); border-color: var(--danger); }
+.mi-event-body { min-width: 0; }
+.mi-event-title { font-weight: 600; color: var(--ink); line-height: 1.4; }
+.mi-event-meta { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+.mi-event-meta time { font-variant-numeric: tabular-nums; }
+.mi-event-details { list-style: none; margin: 4px 0 0; padding: 0; color: var(--ink-2); font-size: 12.5px; overflow-wrap: anywhere; }
+.mi-event-details li + li { margin-top: 1px; }
+
+/* ---- Customer statement (screen: a sheet of paper; print: only the sheet) ------------------- */
+.mi-statement.panel { max-width: 920px; margin: 0 auto 18px; padding: 34px 40px 28px; }
+.mi-letterhead {
+  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 24px;
+  padding-bottom: 18px; margin-bottom: 22px; border-bottom: 2px solid var(--copper);
+}
+.mi-sender { display: flex; align-items: center; gap: 12px; font-size: 19px; font-weight: 650; letter-spacing: -.01em; color: var(--ink); }
+.mi-sender img { display: block; width: 44px; height: 44px; }
+.mi-doc-title { text-align: right; }
+.mi-doc-title h2 { font-size: 18px; font-weight: 650; letter-spacing: -.01em; }
+.mi-doc-title p { color: var(--muted); font-size: 13.5px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.mi-parties { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px 32px; margin-bottom: 24px; }
+.mi-parties > div > span, .mi-parties > div > strong { display: block; }
+.mi-parties > div > span { color: var(--ink-2); font-size: 13.5px; overflow-wrap: anywhere; }
+.mi-label { color: var(--muted) !important; font-size: 12.5px !important; font-weight: 500; margin-bottom: 4px; }
+.mi-party-name { font-size: 16px; font-weight: 650; color: var(--ink); margin-bottom: 2px; }
+.mi-balance { text-align: right; }
+.mi-balance strong { font-size: 22px; font-weight: 650; letter-spacing: -.02em; color: var(--ink); }
+.mi-statement-table table { font-variant-numeric: tabular-nums; }
+.mi-statement-table th, .mi-statement-table td { white-space: nowrap; }
+.mi-statement-table tfoot th { text-align: right; font-weight: 600; color: var(--ink-2); }
+.mi-statement-table tfoot td { font-size: 15px; }
+.mi-statement-table .mi-overdue { color: var(--danger); font-weight: 600; }
+.mi-statement-foot { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--line-2); color: var(--muted); font-size: 12.5px; }
+
+@media print {
+  .mi-statement.panel { max-width: none; margin: 0; padding: 0; border: 0 !important; }
+  .mi-letterhead { border-bottom: 2pt solid #8f5233; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .mi-statement .mi-statement-table { border: 0 !important; }
+  .mi-statement table { border-collapse: collapse; }
+  .mi-statement thead th { background: #f3ece8 !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .mi-statement th, .mi-statement td { border-bottom: 1px solid #ccc; padding: 6px 8px; }
+  .mi-statement tfoot th, .mi-statement tfoot td { border-bottom: 0; border-top: 1px solid #999; }
+  .mi-statement a { text-decoration: none; }
+  .mi-balance strong { font-size: 15pt; }
+}
+
+/* ---- Phones ---------------------------------------------------------------------------------- */
+@media (max-width: 759.98px) {
+  .mi-kpis > .kpi:nth-child(3):last-child { grid-column: 1 / -1; }
+  .mi-amount { font-size: 28px; }
+  .mi-summary-actions { margin-left: 0; align-items: stretch; flex: 1 1 100%; }
+  .mi-summary-actions .invoice-actions { justify-content: flex-start; }
+  .mi-summary-actions .sub { text-align: left; }
+}
+
+@media (max-width: 639.98px) {
+  .mi-phone-only { display: block; }
+  .mi-phone-only select { width: 100%; }
+  .table-wrap.cards td.mi-hide-phone, .table-wrap.cards th.mi-hide-phone { display: none; }
+  .table-wrap.cards .num .mi-lines { align-items: flex-start; }
+  .mi-list-head { padding: 14px 14px 0; }
+  .mi-search { flex-direction: column; align-items: stretch; }
+  .mi-search > *, .mi-search .search-field { flex: none; }
+  .mi-search .search-field { max-width: none; }
+  .mi-search .btn { width: 100%; }
+  .mi-flush-table { border-top: 0; padding: 0 12px; }
+  .mi-row-links { justify-content: flex-start; }
+  .mi-handoff { align-items: stretch; width: 100%; }
+  .mi-statement.panel { padding: 20px 16px; }
+  .mi-doc-title { text-align: left; }
+  .mi-parties { grid-template-columns: minmax(0, 1fr); }
+  .mi-balance { text-align: left; }
+  .mi-summary { padding: 16px; }
+}
+
+/* Statement on a phone screen: one short block per invoice (number and amount, then the dates), so
+   nothing scrolls sideways. Screen only: the printout keeps the normal table. */
+@media screen and (max-width: 639.98px) {
+  .mi-statement .mi-statement-table { border: 0; border-radius: 0; overflow: visible; background: transparent; }
+  .mi-statement .mi-statement-table thead {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+    clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
+  }
+  .mi-statement .mi-statement-table table,
+  .mi-statement .mi-statement-table tbody,
+  .mi-statement .mi-statement-table tfoot { display: block; width: 100%; background: transparent; }
+  .mi-statement .mi-statement-table tbody tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0; border-bottom: 1px solid var(--line-2);
+  }
+  .mi-statement .mi-statement-table tbody th,
+  .mi-statement .mi-statement-table tbody td { display: block; padding: 0; border: 0; background: transparent; white-space: normal; min-width: 0; }
+  .mi-statement .mi-st-no { grid-column: 1; grid-row: 1; }
+  .mi-statement .mi-st-amt { grid-column: 2; grid-row: 1; text-align: right; white-space: nowrap; }
+  .mi-statement .mi-st-day { grid-column: 1; grid-row: 2; }
+  .mi-statement .mi-st-due { grid-column: 1; grid-row: 3; }
+  .mi-statement .mi-st-late { grid-column: 2; grid-row: 3; text-align: right; }
+  .mi-statement .mi-statement-table tbody td.mi-st-none { display: none; }
+  .mi-statement .mi-st-day, .mi-statement .mi-st-due, .mi-statement .mi-st-late { font-size: 13px; }
+  .mi-statement .mi-st-day, .mi-statement .mi-st-due { color: var(--ink-2); }
+  .mi-statement .mi-st-day::before, .mi-statement .mi-st-due::before, .mi-statement .mi-st-late::before {
+    content: attr(data-label) " "; color: var(--muted); font-weight: 400;
+  }
+  .mi-statement .mi-statement-table tfoot tr { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 10px 0 0; }
+  .mi-statement .mi-statement-table tfoot th,
+  .mi-statement .mi-statement-table tfoot td { display: block; padding: 0; border: 0; background: transparent; white-space: normal; }
+  .mi-statement .mi-statement-table tfoot th { text-align: left; }
+  .mi-statement .mi-statement-table .empty { border-top: 0; }
+}
+
+/* Needs a call on phones: a short card. Customer and amount, then invoice and days late, then the
+   reminders line, then the hand-over line, then the button. */
+@media (max-width: 639.98px) {
+  .mi-calls .table-wrap.cards tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 12px 14px; }
+  .mi-calls .table-wrap.cards tbody tr > td,
+  .mi-calls .table-wrap.cards tbody tr > th { display: block; width: auto; padding: 0; border: 0; min-width: 0; }
+  .mi-calls .table-wrap.cards tbody tr > .mi-hide-phone { display: none; }
+  .mi-calls .table-wrap.cards tbody tr > [data-label]::before { display: none; }
+  .mi-calls .table-wrap.cards .mi-c-cust { grid-column: 1; grid-row: 1; }
+  .mi-calls .table-wrap.cards .mi-c-amt { grid-column: 2; grid-row: 1; text-align: right; }
+  .mi-calls .table-wrap.cards .mi-c-inv { grid-column: 1; grid-row: 2; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+  .mi-calls .table-wrap.cards .mi-c-inv .sub { margin: 0; }
+  .mi-calls .table-wrap.cards .mi-c-late { grid-column: 2; grid-row: 2; text-align: right; }
+  .mi-calls .table-wrap.cards .mi-c-rem { grid-column: 1 / -1; grid-row: 3; }
+  .mi-calls .table-wrap.cards .mi-c-acc { grid-column: 1 / -1; grid-row: 4; }
+  .mi-calls .table-wrap.cards .mi-c-rem,
+  .mi-calls .table-wrap.cards .mi-c-acc { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 13px; }
+  .mi-calls .table-wrap.cards tbody tr > .mi-c-rem::before,
+  .mi-calls .table-wrap.cards tbody tr > .mi-c-acc::before { display: inline; margin: 0; font-size: 13px; }
+  .mi-calls .table-wrap.cards .mi-c-rem .sub,
+  .mi-calls .table-wrap.cards .mi-c-acc .sub { margin: 0; font-size: 13px; }
+  .mi-calls .table-wrap.cards .mi-c-act { grid-column: 1 / -1; grid-row: 5; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line-2); }
+}
+
+/* Invoice detail: Reminders is first in the page (above History on phones and tablets); on wide
+   screens it goes to the narrow right column next to History, as before. */
+@media (min-width: 1180.02px) {
+  .mi-history-grid > .mi-reminders { grid-column: 2; grid-row: 1; }
+  .mi-history-grid > :not(.mi-reminders) { grid-column: 1; grid-row: 1; }
+}

@@ -112,3 +112,13 @@ export async function setAccountantHandoff(invoiceNumber: string, handedOver: bo
   );
   return rows.length > 0;
 }
+
+/**
+ * The same filter as getAccountantFollowUps(filter), applied to the 'all' rows in memory, so a page
+ * can show the count of every tab from one query. Keeps the order of the rows.
+ */
+export function filterFollowUps<T extends Pick<AccountantFollowUp, 'accountant_handoff_at'>>(rows: T[], filter: HandoffFilter): T[] {
+  if (filter === 'new') return rows.filter((r) => !r.accountant_handoff_at);
+  if (filter === 'handed_over') return rows.filter((r) => Boolean(r.accountant_handoff_at));
+  return rows;
+}

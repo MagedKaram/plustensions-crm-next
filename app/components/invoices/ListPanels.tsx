@@ -1,46 +1,24 @@
 // Server components of the customer-invoice list page (app/page.tsx). No client state here.
 
 import Link from 'next/link';
-import { dateTime, money } from '@/lib/format';
+import { dateTime, money, shortDateTime } from '@/lib/format';
 import {
   AGING_BUCKETS,
   AGING_LABELS,
   SENDING_LIST_HREF,
   STUCK_SENDING_MINUTES,
   agingHref,
-  agingLinkLabel,
   listHref,
   pageWindow,
   sortHref,
   stuckSendingHeading,
   type AgingByCurrency,
   type InvoiceListQuery,
-  type InvoiceStats,
-  type MonthStat,
   type SendingSummary,
   type SortKey,
-  type StatusStat,
 } from '@/lib/invoice-list';
 import { InvoiceActions } from '../../actions';
 import { SortLink } from './SortLink';
-
-type Amounts = Array<{ currency: string; amount: number }>;
-
-/** One line per currency; never a mixed-currency sum. */
-export function MoneyLines({ amounts, suffix = '' }: { amounts: Amounts; suffix?: string }) {
-  if (!amounts.length) return <>{money(0)}{suffix}</>;
-  return (
-    <>
-      {amounts.map((a, i) => (
-        <span key={a.currency}>
-          {i > 0 ? ' · ' : ''}
-          <span className="money">{money(a.amount, a.currency)}</span>
-        </span>
-      ))}
-      {suffix}
-    </>
-  );
-}
 
 export function statusClass(status: string | null | undefined) {
   const s = String(status || 'other').toLowerCase();
@@ -48,7 +26,29 @@ export function statusClass(status: string | null | undefined) {
   return s === 'sending' ? 'badge review sending' : `badge ${s.replace(/[^a-z_]/g, '') || 'other'}`;
 }
 
-export function StatusBadge({ status }: { status: string | null | undefined }) {
+const STATUS_LABELS: Record<string, string> = {
+  paid: 'Paid',
+  pending: 'Pending',
+  sending: 'Sending',
+  failed: 'Failed',
+  manual_review: 'Needs review',
+  review: 'Needs review',
+  duplicate: 'Duplicate',
+  voided: 'Voided',
+  success: 'Processed',
+  overdue: 'Overdue',
+};
+
+/** Sentence-case label of a stored status ('manual_review' -> 'Needs review', 'foo_bar' -> 'Foo bar'). */
+export function statusLabel(status: string | null | undefined): string {
+  const s = String(status || '').trim().toLowerCase();
+  if (!s) return 'Unknown';
+  if (STATUS_LABELS[s]) return STATUS_LABELS[s];
+  const words = s.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function StatusBadge({ status, overdue = false }: { status: string | null | undefined; overdue?: boolean }) {
   const s = String(status || '').toLowerCase();
   if (s === 'sending') {
     return (
@@ -57,46 +57,8 @@ export function StatusBadge({ status }: { status: string | null | undefined }) {
       </span>
     );
   }
-  return <span className={statusClass(status)}>{status || 'unknown'}</span>;
-}
-
-export function InvoiceKpis({ stats, sendingCount }: { stats: InvoiceStats; sendingCount: number }) {
-  const collection = stats.total ? Math.round((stats.paid / stats.total) * 100) : 0;
-  return (
-    <section className="kpis" aria-label="Invoice totals">
-      <div className="kpi is-primary">
-        <div className="kpi-label">Total invoices</div>
-        <div className="kpi-value">{stats.total}</div>
-        <div className="kpi-hint">
-          All records{sendingCount ? <Link className="sub" href="/?status=sending">{sendingCount} in the sending outbox (not counted)</Link> : null}
-        </div>
-      </div>
-      <div className="kpi is-warn">
-        <div className="kpi-label">Pending</div>
-        <div className="kpi-value">{stats.pending}</div>
-        <div className="kpi-hint">
-          <MoneyLines amounts={stats.pendingAmounts} suffix=" outstanding" />
-          {stats.pendingNoEmail ? ` · ${stats.pendingNoEmail} without email` : ''}
-          {stats.overdue ? (
-            <Link className="sub" href="/?status=overdue">
-              {stats.overdue} overdue · <MoneyLines amounts={stats.overdueAmounts} />
-              {stats.overdueNoEmail ? ` · ${stats.overdueNoEmail} without email` : ''}
-            </Link>
-          ) : null}
-        </div>
-      </div>
-      <div className="kpi is-success">
-        <div className="kpi-label">Paid</div>
-        <div className="kpi-value">{stats.paid}</div>
-        <div className="kpi-hint"><MoneyLines amounts={stats.paidAmounts} suffix=" received" /></div>
-      </div>
-      <div className="kpi">
-        <div className="kpi-label">Collection rate</div>
-        <div className="kpi-value">{collection}%</div>
-        <div className="kpi-hint">Paid / total (count)</div>
-      </div>
-    </section>
-  );
+  if (overdue && s === 'pending') return <span className="badge overdue" title="Pending and past the due date">Overdue</span>;
+  return <span className={statusClass(status)}>{statusLabel(status)}</span>;
 }
 
 export function AgingPanel({ aging }: { aging: AgingByCurrency[] }) {
@@ -122,9 +84,10 @@ export function AgingPanel({ aging }: { aging: AgingByCurrency[] }) {
                     return (
                       <td className="num" key={bucket} data-label={AGING_LABELS[bucket]}>
                         {cell.count ? (
-                          <Link href={agingHref(bucket, line.currency)} aria-label={agingLinkLabel(bucket, cell.count, line.currency)}>
+                          <Link href={agingHref(bucket, line.currency)}>
                             <span className="money">{money(cell.amount, line.currency)}</span>
                             <span className="sub">{cell.count} invoice{cell.count === 1 ? '' : 's'}</span>
+                            <span className="visually-hidden">{bucket === 'not_due' ? ', pending, not yet due' : `, pending, ${AGING_LABELS[bucket]} overdue`}</span>
                           </Link>
                         ) : <span className="muted">—</span>}
                       </td>
@@ -141,58 +104,6 @@ export function AgingPanel({ aging }: { aging: AgingByCurrency[] }) {
         </div>
       ) : <div className="empty"><strong>Nothing outstanding</strong>No pending invoices.</div>}
     </section>
-  );
-}
-
-export function StatusOverview({ rows }: { rows: StatusStat[] }) {
-  const maxCount = Math.max(...rows.map((r) => r.count), 1);
-  return (
-    <div className="panel">
-      <div className="panel-head"><h2>Status overview</h2><span className="pill">By state</span></div>
-      {rows.length ? (
-        <div className="table-wrap cards"><table>
-          <thead><tr><th scope="col">Status</th><th scope="col" className="num">Count</th><th scope="col" className="num">Amount</th></tr></thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.status}>
-                <td data-label="Status"><StatusBadge status={row.status} />
-                  <div className="bar-track" aria-hidden="true"><div className="bar-fill" style={{ width: `${(row.count / maxCount) * 100}%` }} /></div>
-                </td>
-                <td className="num strong" data-label="Count">{row.count}</td>
-                <td className="num muted" data-label="Amount">
-                  {row.amounts.map((a) => <span className="money" style={{ display: 'block' }} key={a.currency}>{money(a.amount, a.currency)}</span>)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
-      ) : <div className="empty"><strong>No status data</strong>Records appear once invoices exist.</div>}
-    </div>
-  );
-}
-
-export function MonthlyVolume({ rows }: { rows: MonthStat[] }) {
-  const multiCurrency = new Set(rows.map((r) => r.currency)).size > 1;
-  return (
-    <div className="panel">
-      <div className="panel-head"><h2>Monthly volume</h2><span className="pill">Last 6 months{multiCurrency ? ' · per currency' : ''}</span></div>
-      {rows.length ? (
-        <div className="table-wrap cards"><table>
-          <thead><tr><th scope="col">Month</th><th scope="col" className="num">Total</th><th scope="col" className="num">Invoices</th></tr></thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={`${row.monthKey}-${row.currency}`}>
-                <td data-label="Month"><span className="strong mono">{row.month}</span>{multiCurrency ? <span className="sub">{row.currency}</span> : null}
-                  <div className="bar-track" aria-hidden="true"><div className="bar-fill" style={{ width: `${row.percent}%` }} /></div>
-                </td>
-                <td className="money num" data-label="Total">{money(row.amount, row.currency)}</td>
-                <td className="num muted" data-label="Invoices">{row.count}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
-      ) : <div className="empty"><strong>No dated invoices</strong>Monthly volume needs invoice dates.</div>}
-    </div>
   );
 }
 
@@ -230,7 +141,7 @@ export function StuckSendingPanel({
                 <td data-label="Invoice"><Link className="main-cell mono" href={`/invoices/${encodeURIComponent(row.invoice_number)}`}>#{row.invoice_number}</Link></td>
                 <td data-label="Customer">{row.customer_name || '—'}<span className="sub">{row.customer_email || 'No email'}</span></td>
                 <td className="money num" data-label="Total">{money(row.total, row.currency)}</td>
-                <td data-label="Sending since">{dateTime(row.sending_started_at)}</td>
+                <td data-label="Sending since"><time title={dateTime(row.sending_started_at)}>{shortDateTime(row.sending_started_at)}</time></td>
                 {canResolve || canDelete ? (
                   <td data-label="Actions">
                     <InvoiceActions invoiceNumber={row.invoice_number} status="sending" canAct={false} canDelete={canDelete} canResolveSending={canResolve} />

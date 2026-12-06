@@ -138,3 +138,39 @@ export function todayIso(now: Date = new Date()): string {
   );
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Calendar parts of a DATE ('YYYY-MM-DD' or node-pg Date) or of a timestamptz in Amsterdam. */
+function calendarParts(value: DbTimestamp | null | undefined, isDate: boolean): { y: number; m: number; d: number; time: string } | null {
+  if (!value) return null;
+  if (isDate) {
+    if (value instanceof Date) {
+      if (Number.isNaN(value.getTime())) return null;
+      return { y: value.getFullYear(), m: value.getMonth() + 1, d: value.getDate(), time: '' };
+    }
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+    return match ? { y: Number(match[1]), m: Number(match[2]), d: Number(match[3]), time: '' } : null;
+  }
+  const text = dateTime(value);
+  const match = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}:\d{2})$/.exec(text);
+  return match ? { y: Number(match[3]), m: Number(match[2]), d: Number(match[1]), time: match[4] } : null;
+}
+
+/**
+ * Short day for lists: '19 Dec' in the current year, '19 Dec 2025' otherwise. `kind` says whether the
+ * value is a calendar DATE (no time-zone shift) or a point in time (shown in Europe/Amsterdam).
+ */
+export function shortDate(value: DbTimestamp | null | undefined, kind: 'date' | 'time' = 'date', now: Date = new Date()): string {
+  const parts = calendarParts(value, kind === 'date');
+  if (!parts) return '—';
+  const thisYear = Number(todayIso(now).slice(0, 4));
+  return `${parts.d} ${SHORT_MONTHS[parts.m - 1]}${parts.y === thisYear ? '' : ` ${parts.y}`}`;
+}
+
+/** '7 Dec, 20:14' (Europe/Amsterdam; year added when it is not this year). */
+export function shortDateTime(value: DbTimestamp | null | undefined, now: Date = new Date()): string {
+  const parts = calendarParts(value, false);
+  if (!parts) return '—';
+  return `${shortDate(value, 'time', now)}, ${parts.time}`;
+}

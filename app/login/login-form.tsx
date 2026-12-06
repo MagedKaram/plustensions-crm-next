@@ -35,16 +35,16 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
   return (
     <>
       {error ? <div className="login-error" role="alert">{error}</div> : null}
-      <form onSubmit={submit} className="login-form">
-        <div>
+      <form method="post" onSubmit={submit} className="login-form" aria-busy={loading || undefined}>
+        <div className="field">
           <label htmlFor="username">Username</label>
-          <input id="username" name="username" autoComplete="username" required />
+          <input id="username" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required />
         </div>
-        <div>
+        <div className="field">
           <label htmlFor="password">Password</label>
           <input id="password" name="password" type="password" autoComplete="current-password" required />
         </div>
-        <button className="btn login-button" type="submit" disabled={loading}>
+        <button className="btn large block login-button" type="submit" disabled={loading}>
           {loading ? 'Signing in…' : 'Sign in'}
         </button>
       </form>

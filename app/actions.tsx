@@ -5,6 +5,7 @@ import { validatePaidDetails, type PaidDetails } from '@/lib/action-completion';
 import { dateTime } from '@/lib/format';
 import { useBulkRunning } from './components/invoices/BulkSelection';
 import { Dialog } from './components/invoices/Dialog';
+import { RowMenu, type RowMenuItem } from './components/RowMenu';
 import { MarkPaidFields, defaultMarkPaidValues, type MarkPaidValues } from './components/invoices/MarkPaidFields';
 import { invoiceRequest, markSentMessage, postInvoiceAction, waitForPaid, type InvoiceActionName } from './components/invoices/action-client';
 
@@ -28,6 +29,7 @@ export function InvoiceActions({
   canAct = true,
   canDelete = true,
   canResolveSending = false,
+  layout = 'full',
 }: {
   invoiceNumber: string;
   status?: string | null;
@@ -43,6 +45,8 @@ export function InvoiceActions({
   canDelete?: boolean;
   /** Role may confirm a stuck 'sending' invoice as sent (permission invoices.resolve_sending). Default false. */
   canResolveSending?: boolean;
+  /** 'row': one button plus a More menu (list rows). 'full': every action as a button (detail page). */
+  layout?: 'row' | 'full';
 }) {
   const [loading, setLoading] = useState<string | null>(null);
   const [message, setMessage] = useState<Message>(null);
@@ -201,8 +205,57 @@ export function InvoiceActions({
   const locked = busy || bulkRunning;
   const lockedTitle = bulkRunning ? 'Wait until the bulk action has finished.' : undefined;
 
+  const openPaid = () => {
+    setPaidValues(defaultMarkPaidValues());
+    setDialogError(null);
+    setDialog('paid');
+  };
+  const openDialog = (name: 'delete' | 'mark_sent') => {
+    setDialogError(null);
+    setDialog(name);
+  };
+
+  // List rows: one visible button and a "More" menu, so a row stays one line high.
+  const menuItems: RowMenuItem[] = [];
+  if (layout === 'row') {
+    if (showResend) {
+      menuItems.push({
+        key: 'resend',
+        label: 'Resend invoice email',
+        onSelect: () => void run('resend'),
+        disabled: locked || resendBlocked,
+        note: resendBlocked ? `Possible from ${dateTime(blockedUntil)}` : 'Sends the payment link again',
+      });
+    }
+    if (showActs) menuItems.push({ key: 'snooze', label: 'Snooze 7 days', onSelect: () => void run('snooze'), disabled: locked, note: 'No reminder this week' });
+    if (showDelete) menuItems.push({ key: 'delete', label: 'Delete invoice', onSelect: () => openDialog('delete'), disabled: locked, danger: true });
+  }
+  const primary = showActs ? 'paid' : showMarkSent ? 'mark_sent' : null;
+  const loadingText = loading === 'resend' ? 'Sending reminder…' : loading === 'snooze' ? 'Snoozing…' : loading === 'delete' ? 'Deleting…' : null;
+
   return (
     <div>
+      {layout === 'row' ? (
+        <div className="actions invoice-actions">
+          {primary === 'paid' ? (
+            <button type="button" className="btn small ghost action-paid" disabled={locked} title={lockedTitle} aria-label={`Mark paid: invoice ${invoiceNumber}`} onClick={openPaid}>
+              Mark paid
+            </button>
+          ) : null}
+          {primary === 'mark_sent' ? (
+            <button type="button" className="btn small ghost" disabled={locked} title={lockedTitle} aria-label={`Mark as sent: invoice ${invoiceNumber}`} onClick={() => openDialog('mark_sent')}>
+              Mark as sent
+            </button>
+          ) : null}
+          {!primary && menuItems.length === 1 && showDelete ? (
+            <button type="button" className="btn small danger ghost action-delete" disabled={locked} title={lockedTitle} aria-label={`Delete invoice ${invoiceNumber}`} onClick={() => openDialog('delete')}>
+              Delete
+            </button>
+          ) : menuItems.length ? (
+            <RowMenu label={`More actions for invoice ${invoiceNumber}`} items={menuItems} disabled={bulkRunning} />
+          ) : null}
+        </div>
+      ) : (
       <div className="actions invoice-actions">
         {showResend ? (
           <button
@@ -234,7 +287,7 @@ export function InvoiceActions({
               className="btn small success action-paid"
               disabled={locked}
               title={lockedTitle}
-              aria-label={`Mark invoice ${invoiceNumber} as paid`}
+              aria-label={`Mark paid: invoice ${invoiceNumber}`}
               onClick={() => {
                 setPaidValues(defaultMarkPaidValues());
                 setDialogError(null);
@@ -251,7 +304,7 @@ export function InvoiceActions({
             className="btn small action-resend"
             disabled={locked}
             title={lockedTitle}
-            aria-label={`Mark invoice ${invoiceNumber} as sent`}
+            aria-label={`Mark as sent: invoice ${invoiceNumber}`}
             onClick={() => {
               setDialogError(null);
               setDialog('mark_sent');
@@ -276,7 +329,9 @@ export function InvoiceActions({
           </button>
         ) : null}
       </div>
-      {resendBlocked && showResend ? (
+      )}
+      {layout === 'row' && loadingText ? <span className="sub" aria-hidden="true">{loadingText}</span> : null}
+      {resendBlocked && showResend && layout === 'full' ? (
         <span className="sub" id={cooldownId}>Resend from {dateTime(blockedUntil)}</span>
       ) : null}
       <span className="sub" role="status" aria-live="polite">

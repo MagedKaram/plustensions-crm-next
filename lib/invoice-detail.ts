@@ -522,7 +522,8 @@ export function invoiceStatusBadges(
   } else badges.push({ label: status || 'Unknown', tone: status === 'failed' ? 'failed' : 'neutral' });
 
   if (status === 'pending' && invoice.is_overdue) {
-    badges.push({ label: `Overdue · ${Number(invoice.days_overdue || 0)} d`, tone: 'failed' });
+    const days = Number(invoice.days_overdue || 0);
+    badges.push({ label: `Overdue, ${days} ${days === 1 ? 'day' : 'days'} late`, tone: 'failed' });
   }
   if (invoice.no_email) badges.push({ label: 'No email', tone: 'neutral' });
   if (invoice.accountant_handoff_at) badges.push({ label: 'Sent to accountant', tone: 'neutral' });
@@ -604,4 +605,47 @@ export function decodeRouteParam(raw: string | string[] | undefined): string {
 /** Path of the detail page for an invoice number. */
 export function invoiceHref(invoiceNumber: string): string {
   return `/invoices/${encodeURIComponent(invoiceNumber)}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Display helpers for the refreshed detail page (read-only, pure)
+// ---------------------------------------------------------------------------------------------
+
+/** Plain sentences for the timeline of the detail page. eventLabel() stays the short, tested label. */
+export const EVENT_SENTENCES: Record<string, string> = {
+  created_and_emailed: 'Invoice created and emailed to the customer',
+  created_no_email: 'Invoice created without an email',
+  created_paid_upfront: 'Invoice created, paid upfront',
+  pdf_repaired: 'Invoice PDF repaired',
+  reminder_sent: 'Payment reminder emailed',
+  payment_link_replaced: 'New payment link created',
+  snoozed: 'Reminders paused for 7 days',
+  marked_paid_manually: 'Marked as paid by hand',
+  paid_found_before_reminder: 'Payment found before the next reminder',
+  paid_mollie: 'Paid online through Mollie',
+  refund_or_chargeback: 'Payment refunded or charged back',
+  sending_resolved: 'Marked as sent after a stuck send',
+  accountant_handoff: 'Sent to the accountant',
+  accountant_handoff_undone: 'Hand-over to the accountant undone',
+  delete_failed: 'Delete failed',
+  delete_unconfirmed: 'Delete not confirmed',
+  deleted: 'Invoice deleted',
+  paid: 'Paid',
+};
+
+/** A sentence for an event type; unknown types become sentence case ('foo_bar' -> 'Foo bar'). */
+export function eventSentence(eventType: string | null | undefined): string {
+  const type = String(eventType ?? '').trim();
+  if (!type) return 'Event';
+  if (Object.prototype.hasOwnProperty.call(EVENT_SENTENCES, type)) return EVENT_SENTENCES[type];
+  const words = type.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Event';
+}
+
+/** Tone of a timeline dot: good for payments, bad for failures and removals, neutral otherwise. */
+export function eventTone(eventType: string | null | undefined): 'good' | 'bad' | 'neutral' {
+  const type = String(eventType ?? '').trim();
+  if (type === 'paid' || PAID_EVENT_TYPES.has(type)) return 'good';
+  if (type === 'refund_or_chargeback' || type === 'delete_failed' || type === 'delete_unconfirmed' || type === 'deleted') return 'bad';
+  return 'neutral';
 }

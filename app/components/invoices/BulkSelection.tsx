@@ -80,16 +80,19 @@ export function BulkSelectionProvider({ items, children }: { items: BulkItem[]; 
 
 export function BulkCheckbox({ invoiceNumber }: { invoiceNumber: string }) {
   const { selected, toggle, running } = useBulk();
+  // The label only widens the tap area (44 x 44 on phones); the input keeps its own accessible name.
   return (
-    <input
-      type="checkbox"
-      className="bulk-check"
-      style={{ width: 'auto' }}
-      checked={selected.has(invoiceNumber)}
-      disabled={running}
-      aria-label={`Select invoice ${invoiceNumber}`}
-      onChange={(event) => toggle(invoiceNumber, event.target.checked)}
-    />
+    <label className="bulk-hit">
+      <input
+        type="checkbox"
+        className="bulk-check"
+        style={{ width: 'auto' }}
+        checked={selected.has(invoiceNumber)}
+        disabled={running}
+        aria-label={`Select invoice ${invoiceNumber}`}
+        onChange={(event) => toggle(invoiceNumber, event.target.checked)}
+      />
+    </label>
   );
 }
 
@@ -253,16 +256,20 @@ export function BulkBar() {
   return (
     <div className="bulk-bar no-print" role="region" aria-label="Bulk actions">
       {hasItems && !runningNow && !reloadPending ? (
-        <div className="filters">
-          <BulkSelectAll withLabel />
-          {count ? <>
-          <strong>{count} selected</strong>
-          <button type="button" className="btn small ghost" onClick={() => open('snooze')}>{ACTION_TEXT.snooze.button}</button>
-          <button type="button" className="btn small" onClick={() => open('resend')}>{ACTION_TEXT.resend.button}</button>
-          <button type="button" className="btn small success" onClick={() => open('paid')}>{ACTION_TEXT.paid.button}</button>
-          <button type="button" className="btn small ghost" onClick={clear}>Clear selection</button>
-          </> : null}
-        </div>
+        <>
+          <div className="bulk-select-row">
+            <BulkSelectAll withLabel />
+          </div>
+          {count ? (
+            <div className="bulk-dock" role="group" aria-label={`Actions for ${count} selected invoices`}>
+              <strong className="bulk-count">{count} selected</strong>
+              <button type="button" className="btn small" onClick={() => open('snooze')}>{ACTION_TEXT.snooze.button}</button>
+              <button type="button" className="btn small" onClick={() => open('resend')}>{ACTION_TEXT.resend.button}</button>
+              <button type="button" className="btn small primary-on-dark" onClick={() => open('paid')}>{ACTION_TEXT.paid.button}</button>
+              <button type="button" className="btn small" onClick={clear}>Clear selection</button>
+            </div>
+          ) : null}
+        </>
       ) : null}
 
       {results && summary && activeAction ? (

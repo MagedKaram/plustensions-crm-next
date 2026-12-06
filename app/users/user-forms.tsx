@@ -1,6 +1,8 @@
 'use client';
 
-import { Fragment, useActionState, useId } from 'react';
+import { Fragment, useActionState, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { UI } from '../components/NavIcon';
+import { Dialog } from '../components/invoices/Dialog';
 import { isRole, ROLE_LABELS, ROLES, type Role } from '@/lib/permissions';
 import {
   createUserAction,
@@ -16,8 +18,11 @@ type Action = (prev: UserFormResult | null, formData: FormData) => Promise<UserF
 const ROLE_HINTS: Record<Role, string> = {
   admin: 'Everything, including deletes and user management.',
   operator: 'Customer invoices day to day: resend, snooze, mark paid, accountant hand-off.',
-  accountant: 'Goods, expenses, reports, P&L, exports and period locks; reads customer invoices.',
+  accountant: 'Goods, expenses, reports, profit and loss, exports and closing quarters. Can read customer invoices.',
 };
+
+/** Id of the "Add a user" panel on /users; the "Add user" buttons open it. */
+export const ADD_USER_ID = 'add-user';
 
 function Result({ state }: { state: UserFormResult | null }) {
   // The live regions stay mounted so screen readers announce the text when it appears.
@@ -58,8 +63,12 @@ function RoleSelect({ id, defaultValue, disabled }: { id: string; defaultValue?:
           </option>
         ))}
       </select>
-      <span className="hint" id={hintId}>
-        {ROLES.map((role) => `${ROLE_LABELS[role]}: ${ROLE_HINTS[role]}`).join(' ')}
+      <span className="hint pt-admin-roles" id={hintId}>
+        {ROLES.map((role) => (
+          <span key={role}>
+            <b>{ROLE_LABELS[role]}:</b> {ROLE_HINTS[role]}
+          </span>
+        ))}
       </span>
     </div>
   );
@@ -91,44 +100,96 @@ function PasswordFields({ idPrefix, label }: { idPrefix: string; label: string }
   );
 }
 
-export function CreateUserForm() {
+/**
+ * "Add user" button for the page header and the empty state. Without JavaScript it is a plain link to the
+ * "Add a user" panel; with JavaScript it also opens that panel and puts the cursor in the first field.
+ */
+export function AddUserButton({ className = 'btn' }: { className?: string }) {
+  function open(event: MouseEvent<HTMLAnchorElement>) {
+    const panel = document.getElementById(ADD_USER_ID);
+    if (!(panel instanceof HTMLDetailsElement)) return;
+    event.preventDefault();
+    panel.open = true;
+    panel.querySelector<HTMLInputElement>('input:not([type="hidden"])')?.focus({ preventScroll: true });
+    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  return (
+    <a className={className} href={`#${ADD_USER_ID}`} onClick={open}>
+      {UI.plus}
+      Add user
+    </a>
+  );
+}
+
+/**
+ * The create form in a panel that opens and closes (a native <details>, so it also works without
+ * JavaScript). It starts open when there are no users yet, and opens again whenever the form returns a
+ * result, so the success or error message is never hidden in a closed panel.
+ */
+export function CreateUserPanel({ startOpen = false }: { startOpen?: boolean }) {
   const [state, formAction, pending] = useForm(createUserAction);
+  const [open, setOpen] = useState(startOpen || state !== null);
+  const [seen, setSeen] = useState(state);
+  if (state !== seen) {
+    setSeen(state);
+    if (state) setOpen(true);
+  }
   const id = useId();
   return (
-    <form action={formAction} aria-describedby={`${id}-desc`}>
-      <p className="muted" id={`${id}-desc`} style={{ marginBottom: 14 }}>
-        Usernames are lowercase (letters, digits, dot, dash, underscore). Give the person their initial password in
-        person or by phone, and ask them to tell you if they want it changed.
-      </p>
-      <Result state={state} />
-      {/* A new key per error result remounts the fields with the typed values (React resets the form). */}
-      <Fragment key={state?.formKey ?? 'initial'}>
-        <div className="form-grid">
-          <div className="field">
-            <label htmlFor={`${id}-username`}>Username</label>
-            <input
-              id={`${id}-username`}
-              name="username"
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              defaultValue={state?.values?.username}
-              pattern="[a-zA-Z0-9._\-]{2,40}"
-              required
-            />
+    <>
+      {/* The heading sits outside <summary>: some screen readers flatten a heading inside the disclosure button. */}
+      <h2 className="visually-hidden">Add a user</h2>
+      <details
+        id={ADD_USER_ID}
+        className="panel pt-admin-add"
+        open={open}
+        onToggle={(event) => setOpen(event.currentTarget.open)}
+      >
+        <summary aria-describedby={`${id}-sub`}>
+          <span className="pt-admin-add-title">Add a user</span>
+          <span className="panel-sub" id={`${id}-sub`} aria-hidden="true">A username, a role and a first password.</span>
+          <span className="pt-admin-chevron" aria-hidden="true" />
+        </summary>
+        <form action={formAction} aria-describedby={`${id}-desc`} className="pt-admin-form">
+          <p className="hint pt-admin-intro" id={`${id}-desc`}>
+            Usernames are lowercase: letters, digits, dot, dash and underscore. Give the person their first password in
+            person or by phone.
+          </p>
+          <Result state={state} />
+          {/* A new key per error result remounts the fields with the typed values (React resets the form). */}
+          <Fragment key={state?.formKey ?? 'initial'}>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor={`${id}-username`}>Username</label>
+                <input
+                  id={`${id}-username`}
+                  name="username"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  defaultValue={state?.values?.username}
+                  pattern="[a-zA-Z0-9._\-]{2,40}"
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor={`${id}-display`}>
+                  Display name <span className="pt-admin-optional">(optional)</span>
+                </label>
+                <input id={`${id}-display`} name="display_name" autoComplete="off" maxLength={80} defaultValue={state?.values?.display_name} />
+              </div>
+            </div>
+            <RoleSelect id={`${id}-role`} defaultValue={keptRole(state)} />
+            <PasswordFields idPrefix={`${id}-new`} label="First password" />
+          </Fragment>
+          <div className="btn-row">
+            <button className="btn" type="submit" disabled={pending} aria-busy={pending || undefined}>
+              Create user
+            </button>
           </div>
-          <div className="field">
-            <label htmlFor={`${id}-display`}>Display name</label>
-            <input id={`${id}-display`} name="display_name" autoComplete="off" maxLength={80} defaultValue={state?.values?.display_name} />
-          </div>
-        </div>
-        <RoleSelect id={`${id}-role`} defaultValue={keptRole(state)} />
-        <PasswordFields idPrefix={`${id}-new`} label="Initial password" />
-      </Fragment>
-      <button className="btn" type="submit" disabled={pending}>
-        {pending ? 'Creating…' : 'Create user'}
-      </button>
-    </form>
+        </form>
+      </details>
+    </>
   );
 }
 
@@ -146,7 +207,7 @@ export function EditUserForm({
   const [state, formAction, pending] = useForm(updateUserAction);
   const id = useId();
   return (
-    <form action={formAction}>
+    <form action={formAction} className="pt-admin-form">
       <Result state={state} />
       <input type="hidden" name="username" value={username} />
       <Fragment key={state?.formKey ?? 'initial'}>
@@ -159,21 +220,24 @@ export function EditUserForm({
             maxLength={80}
             autoComplete="off"
           />
+          <span className="hint">Shown in the menu. Leave empty to use the username.</span>
         </div>
         {isSelf ? (
-          <>
+          <div className="field">
             <input type="hidden" name="role" value={role} />
-            <p className="hint" style={{ marginBottom: 14 }}>
-              Role: {ROLE_LABELS[role]}. You cannot change your own role.
-            </p>
-          </>
+            <span className="pt-admin-label">Role</span>
+            <p className="pt-admin-static">{ROLE_LABELS[role]}</p>
+            <span className="hint">You cannot change your own role. Ask another admin.</span>
+          </div>
         ) : (
           <RoleSelect id={`${id}-role`} defaultValue={keptRole(state) ?? role} />
         )}
       </Fragment>
-      <button className="btn" type="submit" disabled={pending}>
-        {pending ? 'Saving…' : 'Save changes'}
-      </button>
+      <div className="btn-row">
+        <button className="btn" type="submit" disabled={pending} aria-busy={pending || undefined}>
+          Save changes
+        </button>
+      </div>
     </form>
   );
 }
@@ -182,26 +246,83 @@ export function ResetPasswordForm({ username, isSelf }: { username: string; isSe
   const [state, formAction, pending] = useForm(resetPasswordAction);
   const id = useId();
   return (
-    <form action={formAction}>
+    <form action={formAction} className="pt-admin-form">
       <Result state={state} />
       <input type="hidden" name="username" value={username} />
       <PasswordFields idPrefix={`${id}-reset`} label="New password" />
-      <p className="hint" style={{ marginBottom: 14 }}>
-        {isSelf
-          ? 'Changing your own password ends your sessions, including this one.'
-          : 'This also signs the user out everywhere.'}
-      </p>
-      <button className="btn" type="submit" disabled={pending}>
-        {pending ? 'Saving…' : 'Set new password'}
-      </button>
+      <div className="btn-row">
+        <button className="btn ghost" type="submit" disabled={pending} aria-busy={pending || undefined}>
+          Set new password
+        </button>
+        <span className="hint pt-admin-inline-hint">
+          {isSelf
+            ? 'This ends your sessions, including this one.'
+            : 'This also signs the user out everywhere.'}
+        </span>
+      </div>
     </form>
   );
 }
 
-function confirmSubmit(message: string) {
-  return (event: React.FormEvent<HTMLFormElement>) => {
-    if (!window.confirm(message)) event.preventDefault();
-  };
+/**
+ * A server-action form that asks first. Submitting opens a confirm dialog; Confirm submits the form for
+ * real. Without JavaScript the form submits straight away, as before.
+ */
+function ConfirmingForm({
+  formAction,
+  title,
+  body,
+  confirmLabel,
+  danger = false,
+  children,
+}: {
+  formAction: (formData: FormData) => void;
+  title: string;
+  body: ReactNode;
+  confirmLabel: string;
+  danger?: boolean;
+  children: ReactNode;
+}) {
+  const formRef = useRef<HTMLFormElement>(null);
+  const confirmed = useRef(false);
+  const [asking, setAsking] = useState(false);
+  return (
+    <form
+      ref={formRef}
+      action={formAction}
+      onSubmit={(event) => {
+        if (confirmed.current) {
+          confirmed.current = false;
+          return;
+        }
+        event.preventDefault();
+        setAsking(true);
+      }}
+    >
+      {children}
+      {asking ? (
+        <Dialog title={title} onClose={() => setAsking(false)}>
+          <p>{body}</p>
+          <div className="modal-actions">
+            <button type="button" className="btn ghost" onClick={() => setAsking(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={danger ? 'btn danger' : 'btn'}
+              onClick={() => {
+                confirmed.current = true;
+                setAsking(false);
+                formRef.current?.requestSubmit();
+              }}
+            >
+              {confirmLabel}
+            </button>
+          </div>
+        </Dialog>
+      ) : null}
+    </form>
+  );
 }
 
 export function ActiveToggleForm({ username, active, isSelf }: { username: string; active: boolean; isSelf: boolean }) {
@@ -209,35 +330,58 @@ export function ActiveToggleForm({ username, active, isSelf }: { username: strin
   if (isSelf && active) {
     return <p className="hint">You cannot disable your own account.</p>;
   }
-  return (
-    <form
-      action={formAction}
-      onSubmit={active ? confirmSubmit(`Disable "${username}"? They are signed out and cannot sign in until enabled again.`) : undefined}
-    >
+  const fields = (
+    <>
       <Result state={state} />
       <input type="hidden" name="username" value={username} />
       <input type="hidden" name="active" value={active ? 'false' : 'true'} />
-      <button className={active ? 'btn danger' : 'btn success'} type="submit" disabled={pending}>
-        {active ? `Disable ${username}` : `Enable ${username}`}
+    </>
+  );
+  if (!active) {
+    return (
+      <form action={formAction}>
+        {fields}
+        <button className="btn success" type="submit" disabled={pending} aria-busy={pending || undefined}>
+          Enable user
+        </button>
+      </form>
+    );
+  }
+  return (
+    <ConfirmingForm
+      formAction={formAction}
+      title={`Disable ${username}?`}
+      body="They are signed out within 30 seconds and cannot sign in until you enable them again. Nothing they did is deleted."
+      confirmLabel="Disable user"
+      danger
+    >
+      {fields}
+      <button className="btn danger" type="submit" disabled={pending} aria-busy={pending || undefined}>
+        Disable user
       </button>
-    </form>
+    </ConfirmingForm>
   );
 }
 
 export function SignOutEverywhereForm({ username, isSelf }: { username: string; isSelf: boolean }) {
   const [state, formAction, pending] = useForm(signOutEverywhereAction);
   return (
-    <form
-      action={formAction}
-      onSubmit={confirmSubmit(
-        isSelf ? 'End all your sessions, including this one?' : `End every open session of "${username}"?`,
-      )}
+    <ConfirmingForm
+      formAction={formAction}
+      title="Sign out everywhere?"
+      body={
+        isSelf
+          ? 'This ends all your sessions, including this one. You will need to sign in again.'
+          : `Every open session of ${username} ends within 30 seconds. They can sign in again straight away.`
+      }
+      confirmLabel="Sign out everywhere"
     >
       <Result state={state} />
       <input type="hidden" name="username" value={username} />
-      <button className="btn ghost" type="submit" disabled={pending}>
-        {pending ? 'Signing out…' : `Sign out ${username} everywhere`}
+      <button className="btn ghost" type="submit" disabled={pending} aria-busy={pending || undefined}>
+        {UI.out}
+        Sign out everywhere
       </button>
-    </form>
+    </ConfirmingForm>
   );
 }

@@ -473,6 +473,47 @@ export async function getPnlReport(year: number, granularity: PnlGranularity, ba
   };
 }
 
+/**
+ * Read-only helper for the P&L page: the same report as getPnlReport() plus the year per month (for
+ * the month-by-month chart), from one set of queries. `months` is `report.currencies` when the
+ * granularity is already 'month'.
+ */
+export async function getPnlOverview(
+  year: number,
+  granularity: PnlGranularity,
+  basis: PnlBasis,
+): Promise<{ report: PnlReport; months: PnlCurrency[] }> {
+  const range = getRange('year', year, 1);
+  const params = [range.from, range.to];
+
+  const invoiceColumns = await loadInvoiceColumns();
+  const revenueSql = buildRevenueSql(invoiceColumns, basis);
+  const undatedSql = buildUndatedRevenueSql(invoiceColumns, basis);
+
+  const [revenue, undated, goods, expenses] = await Promise.all([
+    revenueSql ? query<RevenueMonthRow>(revenueSql, params) : Promise.resolve([] as RevenueMonthRow[]),
+    undatedSql ? query<UndatedRevenueRow>(undatedSql) : Promise.resolve([] as UndatedRevenueRow[]),
+    loadCosts(GOODS, params),
+    loadCosts(EXPENSES, params),
+  ]);
+
+  const report: PnlReport = {
+    year,
+    granularity,
+    basis,
+    currencies: mergePnl({ year, granularity, revenue, goods, expenses }),
+    invoiceVatColumns: invoiceColumns.subtotalExclVat,
+    undatedRevenue: summarizeUndatedRevenue(undated),
+    revenueUnavailable: revenueSql
+      ? null
+      : basis === 'paid'
+        ? 'The invoices table has no paid_at column, so revenue by payment date cannot be shown.'
+        : 'The invoices table has neither invoice_date nor sent_at, so revenue cannot be placed in a period.',
+  };
+  const months = granularity === 'month' ? report.currencies : mergePnl({ year, granularity: 'month', revenue, goods, expenses });
+  return { report, months };
+}
+
 export const PNL_BASIS_LABELS: Record<PnlBasis, string> = {
   invoiced: 'Invoiced',
   paid: 'Paid',

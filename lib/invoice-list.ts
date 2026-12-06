@@ -724,6 +724,44 @@ export async function getStatusStats(): Promise<StatusStat[]> {
   return statusTable(rows);
 }
 
+/** Row counts behind the status tabs of the list. */
+export type InvoiceStatusCounts = {
+  /** Every row the list shows with status 'all' (status 'sending' included, as in the list). */
+  all: number;
+  /** Pending and past the due date (the 'overdue' tab). */
+  overdue: number;
+  /** Rows per stored status ('pending', 'paid', 'sending', 'failed', ...). */
+  byStatus: Record<string, number>;
+};
+
+/**
+ * Status tab counts that follow the list's other filters (search, customer, aging, delivery,
+ * currency): the same WHERE as getInvoicePage, minus the status condition, so every tab shows
+ * how many rows it would list.
+ */
+export async function getInvoiceStatusCounts(
+  filters: Pick<InvoiceListFilters, 'search' | 'customer' | 'delivery' | 'aging'> & { currency?: string },
+): Promise<InvoiceStatusCounts> {
+  const columns = await invoiceOptionalColumns();
+  const where = buildInvoiceWhere({ ...filters, status: 'all' }, columns);
+  const rows = await query<{ status: string | null; count: string; overdue: string }>(
+    `SELECT status, COUNT(*) AS count, COUNT(*) FILTER (WHERE ${overdueExpression(columns)}) AS overdue
+    FROM invoices
+    ${where.sql}
+    GROUP BY 1`,
+    where.params,
+  );
+  const counts: InvoiceStatusCounts = { all: 0, overdue: 0, byStatus: {} };
+  for (const row of rows) {
+    const count = Number(row.count || 0) || 0;
+    const key = String(row.status ?? '').toLowerCase();
+    counts.all += count;
+    counts.overdue += Number(row.overdue || 0) || 0;
+    if (key) counts.byStatus[key] = (counts.byStatus[key] ?? 0) + count;
+  }
+  return counts;
+}
+
 export type MonthCurrencyRow = { month_key: string; month: string; currency: string; total_amount: string | null; invoice_count: string };
 export type MonthStat = { monthKey: string; month: string; currency: string; amount: number; count: number; percent: number };
 

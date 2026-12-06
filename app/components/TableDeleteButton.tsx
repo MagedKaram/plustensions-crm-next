@@ -1,10 +1,13 @@
 'use client';
 
-// Per-row delete button of the Goods / Expenses lists. Runs a server action returning
-// ActionResult (useActionState): asks for confirmation, disables itself while running and shows
-// the error under the button (role=alert). On success the list revalidates and the row is gone.
+// Per-row delete button. Runs a server action returning ActionResult (useActionState): asks for
+// confirmation in a dialog, disables itself while running and shows the error in the dialog
+// (role=alert). On success the list revalidates and the row is gone.
+// (The goods / expenses lists now use app/components/purchases/RecordRowActions.tsx.)
 
-import { startTransition, useActionState, type FormEvent } from 'react';
+import { startTransition, useActionState, useState, type FormEvent } from 'react';
+
+import { Dialog } from './invoices/Dialog';
 
 import type { ActionResult } from '@/lib/action-result';
 
@@ -23,34 +26,50 @@ export function TableDeleteButton({
   confirmMessage = 'Are you sure you want to delete this invoice? This action cannot be undone.',
 }: Props) {
   const [state, formAction, pending] = useActionState<ActionResult | null, FormData>(action, null);
+  const [open, setOpen] = useState(false);
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
-    if (!window.confirm(confirmMessage)) return;
     const formData = new FormData(event.currentTarget);
     startTransition(() => formAction(formData));
   }
 
   return (
-    <form onSubmit={onSubmit} aria-busy={pending}>
+    <>
       <button
-        type="submit"
-        className="btn danger small"
+        type="button"
+        className="btn danger ghost small"
         disabled={pending}
         aria-label={ariaLabel}
-        style={{ whiteSpace: 'nowrap' }}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
       >
         {pending ? 'Deleting…' : label}
       </button>
 
-      <div aria-live="polite">
-        {state && !state.ok ? (
-          <div role="alert" style={{ color: 'var(--danger)', fontSize: 12, fontWeight: 600, marginTop: 6, maxWidth: 260 }}>
-            {state.error}
-          </div>
-        ) : null}
-      </div>
-    </form>
+      {open ? (
+        <Dialog title="Delete for good?" onClose={() => setOpen(false)} busy={pending}>
+          <form onSubmit={onSubmit} aria-busy={pending}>
+            <p className="danger-note">{confirmMessage}</p>
+            <div aria-live="polite">
+              {state && !state.ok ? (
+                <div className="alert danger" role="alert" style={{ marginBottom: 0 }}>
+                  {state.error}
+                </div>
+              ) : null}
+            </div>
+            <div className="modal-actions">
+              <button className="btn ghost" type="button" onClick={() => setOpen(false)} disabled={pending}>
+                Cancel
+              </button>
+              <button className="btn danger" type="submit" disabled={pending}>
+                {pending ? 'Deleting…' : label}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      ) : null}
+    </>
   );
 }

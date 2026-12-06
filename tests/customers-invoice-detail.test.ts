@@ -179,7 +179,7 @@ describe('invoiceStatusBadges', () => {
 
   it('pending, overdue, no email, accountant', () => {
     expect(invoiceStatusBadges(base, 3).map((b) => b.label)).toEqual(['Pending']);
-    expect(invoiceStatusBadges({ ...base, is_overdue: true, days_overdue: 12 }, 3).map((b) => b.label)).toEqual(['Pending', 'Overdue · 12 d']);
+    expect(invoiceStatusBadges({ ...base, is_overdue: true, days_overdue: 12 }, 3).map((b) => b.label)).toEqual(['Pending', 'Overdue, 12 days late']);
     expect(invoiceStatusBadges({ ...base, no_email: true, reminder_count: 5 }, 3).map((b) => b.label)).toEqual(['Pending', 'No email']);
     expect(invoiceStatusBadges({ ...base, reminder_count: 3 }, 3).map((b) => b.label)).toEqual(['Pending', 'Accountant']);
     expect(invoiceStatusBadges({ ...base, reminder_count: 3, accountant_handoff_at: '2026-11-01' }, 3).map((b) => b.label)).toEqual(['Pending', 'Sent to accountant']);

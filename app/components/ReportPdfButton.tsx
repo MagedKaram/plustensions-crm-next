@@ -2,6 +2,8 @@
 
 import { useState } from 'react';
 
+import { UI } from './NavIcon';
+
 import { reportMoney, type BtwCurrencySummary } from '@/lib/btw';
 import type { ExcludedRow, MonthlyBreakdown, ReportRow, ReportSummary, UndatedRow } from '@/lib/reports';
 
@@ -92,7 +94,8 @@ export function ReportPdfButton({
       const pageWidth = doc.internal.pageSize.getWidth();
       const pageHeight = doc.internal.pageSize.getHeight();
 
-      const brandColor: [number, number, number] = [174, 124, 91];
+      // Copper accent of the CRM (#8f5233).
+      const brandColor: [number, number, number] = [143, 82, 51];
       const darkText: [number, number, number] = [35, 35, 35];
       const mutedText: [number, number, number] = [110, 110, 110];
       const warnText: [number, number, number] = [180, 83, 9];
@@ -373,7 +376,7 @@ export function ReportPdfButton({
           if (data.section === 'body' && data.column.index === 9) {
             const row = rows[data.row.index];
             if (row.fileUrl) {
-              data.cell.styles.textColor = [0, 102, 204];
+              data.cell.styles.textColor = brandColor;
               data.cell.styles.fontStyle = 'bold';
             }
           }
@@ -405,11 +408,12 @@ export function ReportPdfButton({
 
   return (
     <>
-      <button type="button" className="btn" onClick={downloadPdf} disabled={loading} aria-busy={loading}>
-        {loading ? 'Generating PDF...' : 'Download PDF'}
+      <button type="button" className="btn ghost" onClick={downloadPdf} disabled={loading} aria-busy={loading}>
+        {UI.download}
+        {loading ? 'Making PDF…' : 'Download PDF'}
       </button>
       {error ? (
-        <span role="alert" className="muted">
+        <span role="alert" className="form-error" style={{ margin: 0, padding: '6px 10px' }}>
           {error}
         </span>
       ) : null}
