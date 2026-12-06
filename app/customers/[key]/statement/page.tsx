@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Shell } from '../../../components/Shell';
 import { getCustomerDetail, statementItems, statementTotals, type CustomerDetail } from '@/lib/customers';
@@ -9,28 +10,13 @@ import { getCurrentUser } from '@/lib/session-server';
 import { PrintButton } from './PrintButton';
 
 export const dynamic = 'force-dynamic';
+export const metadata: Metadata = { title: 'Statement' };
 
 type Params = Promise<{ key: string }>;
 
-// Print rules for this page on its own (app/globals.css may add global @media print rules too):
-// only the statement is printed, without the sidebar, top bar, buttons or panel chrome.
-const PRINT_CSS = `
-@media screen { .statement .print-only { display: none; } }
-@media print {
-  @page { margin: 16mm; }
-  body { background: #fff !important; }
-  .sidebar, .topbar, .no-print { display: none !important; }
-  .app { display: block !important; }
-  .main, .content { padding: 0 !important; margin: 0 !important; max-width: none !important; }
-  .statement.panel { border: 0 !important; box-shadow: none !important; padding: 0 !important; }
-  .statement .table-wrap { border: 0 !important; overflow: visible !important; }
-  .statement table { width: 100%; border-collapse: collapse; }
-  .statement th, .statement td { border-bottom: 1px solid #ccc; padding: 6px 8px; }
-  .statement tr { break-inside: avoid; }
-  .statement a { color: inherit; text-decoration: none; }
-  .statement .print-only { display: block !important; }
-}
-`;
+// The printout is only the statement sheet (.mi-statement): print rules live in app/styles/money-in.css,
+// scoped to .mi-statement, and the page title is left out of the print (printTitle={false}) because the
+// sheet has its own letterhead.
 
 export default async function StatementPage({ params }: { params: Params }) {
   const key = decodeRouteParam((await params).key).trim();
@@ -39,9 +25,9 @@ export default async function StatementPage({ params }: { params: Params }) {
 
   if (!user || !can(user.role, 'customers.view')) {
     return (
-      <Shell title="Statement" crumb="Customers">
+      <Shell title="Statement" trail={[{ href: '/customers', label: 'Customers' }]}>
         <div className="panel error-panel" role="alert">
-          <div className="panel-head"><h2>No access</h2><span className="pill">Permission</span></div>
+          <div className="panel-head"><h2>No access</h2></div>
           <div className="msg">Your role cannot view customers.</div>
         </div>
       </Shell>
@@ -58,15 +44,17 @@ export default async function StatementPage({ params }: { params: Params }) {
 
   if (error || !detail) {
     return (
-      <Shell title="Statement" crumb="Customers" actions={<Link className="btn ghost" href="/customers">All customers</Link>}>
+      <Shell title="Statement" trail={[{ href: '/customers', label: 'Customers' }]}>
         {error ? (
           <div className="panel error-panel" role="alert">
-            <div className="panel-head"><h2>The statement could not be loaded</h2><span className="pill">Database</span></div>
+            <div className="panel-head"><h2>The statement could not be loaded</h2></div>
             <div className="msg">{error}</div>
           </div>
         ) : (
-          <div className="panel">
-            <div className="empty"><strong>Customer not found</strong>No invoice matches “{key}”.</div>
+          <div className="empty">
+            <strong>Customer not found</strong>
+            No invoice matches “{key}”.
+            <div className="btn-row"><Link className="btn ghost small" href="/customers">Search customers</Link></div>
           </div>
         )}
       </Shell>
@@ -81,39 +69,52 @@ export default async function StatementPage({ params }: { params: Params }) {
 
   return (
     <Shell
-      title={`Statement: ${name}`}
-      subtitle="Open items (pending invoices) on today's date."
-      crumb="Statement"
+      title="Statement"
+      subtitle="Open items on today's date. Print it, or save it as a PDF to send to the customer."
+      trail={[{ href: '/customers', label: 'Customers' }, { href: customerHref, label: name }]}
+      printTitle={false}
       actions={
         <>
-          <Link className="btn ghost no-print" href={customerHref}>Back to customer</Link>
+          <Link className="btn ghost" href={customerHref}>Back to customer</Link>
           <PrintButton label="Print statement" />
         </>
       }
     >
-      <style>{PRINT_CSS}</style>
-      <section className="panel statement" aria-labelledby="statement-title">
-        <div className="panel-head">
-          <div>
-            <div className="kpi-label">Plus Tensions</div>
-            <h2 id="statement-title">Statement of open items</h2>
+      <article className="panel mi-statement" aria-labelledby="statement-title">
+        <header className="mi-letterhead">
+          <div className="mi-sender">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/plustensions-logo.png" alt="" width={44} height={44} />
+            <span>Plus Tensions</span>
           </div>
-          <span className="pill">Date {dateOnly(today)}</span>
+          <div className="mi-doc-title">
+            <h2 id="statement-title">Statement of open items</h2>
+            <p>Date {dateOnly(today)}</p>
+          </div>
+        </header>
+
+        <div className="mi-parties">
+          <div>
+            <span className="mi-label">Customer</span>
+            <strong className="mi-party-name">{contact.customer_name || '—'}</strong>
+            {contact.customer_code ? <span>Customer code {contact.customer_code}</span> : null}
+            {contact.customer_email ? <span>{contact.customer_email}</span> : null}
+            {contact.customer_phone ? <span>{contact.customer_phone}</span> : null}
+          </div>
+          <div className="mi-balance">
+            <span className="mi-label">Total open</span>
+            {totals.length ? (
+              totals.map((total) => <strong key={total.currency} className="money">{money(total.amount, total.currency)}</strong>)
+            ) : (
+              <strong className="money">{money(0)}</strong>
+            )}
+            <span>{items.length} open {items.length === 1 ? 'invoice' : 'invoices'}</span>
+          </div>
         </div>
 
-        <div className="table-wrap" style={{ marginBottom: 18 }}>
+        <div className="table-wrap mi-statement-table">
           <table>
-            <tbody>
-              <tr><th scope="row">Customer</th><td>{contact.customer_name || '—'}</td></tr>
-              <tr><th scope="row">Customer code</th><td>{contact.customer_code || '—'}</td></tr>
-              <tr><th scope="row">Email</th><td>{contact.customer_email || '—'}</td></tr>
-              {contact.customer_phone ? <tr><th scope="row">Phone</th><td>{contact.customer_phone}</td></tr> : null}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="table-wrap cards">
-          <table>
+            <caption className="visually-hidden">Open invoices</caption>
             <thead>
               <tr>
                 <th scope="col">Invoice no.</th>
@@ -126,13 +127,13 @@ export default async function StatementPage({ params }: { params: Params }) {
             <tbody>
               {items.map((invoice) => (
                 <tr key={invoice.invoice_number}>
-                  <th scope="row" data-label="Invoice no.">
+                  <th scope="row" className="mi-st-no">
                     <Link className="mono" href={invoiceHref(invoice.invoice_number)}>{invoice.invoice_number}</Link>
                   </th>
-                  <td data-label="Invoice date">{dateOnly(invoice.invoice_day)}</td>
-                  <td data-label="Due date">{dateOnly(invoice.effective_due_date)}</td>
-                  <td data-label="Days overdue" className="num">{invoice.is_overdue ? Number(invoice.days_overdue || 0) : '—'}</td>
-                  <td data-label="Amount" className="money num">{money(invoice.total, invoice.currency)}</td>
+                  <td data-label="Invoice date" className="mi-st-day">{dateOnly(invoice.invoice_day)}</td>
+                  <td data-label="Due" className="mi-st-due">{dateOnly(invoice.effective_due_date)}</td>
+                  <td data-label="Days overdue" className={`num mi-st-late${invoice.is_overdue ? ' mi-overdue' : ' mi-st-none'}`}>{invoice.is_overdue ? Number(invoice.days_overdue || 0) : '—'}</td>
+                  <td data-label="Amount" className="money num mi-st-amt">{money(invoice.total, invoice.currency)}</td>
                 </tr>
               ))}
             </tbody>
@@ -141,19 +142,21 @@ export default async function StatementPage({ params }: { params: Params }) {
                 {totals.map((total) => (
                   <tr key={total.currency}>
                     <th scope="row" colSpan={4} className="num">Total open ({total.currency})</th>
-                    <td data-label={`Total open (${total.currency})`} className="money num strong">{money(total.amount, total.currency)}</td>
+                    <td className="money num">{money(total.amount, total.currency)}</td>
                   </tr>
                 ))}
               </tfoot>
             ) : null}
           </table>
-          {!items.length ? <div className="empty"><strong>No open items</strong>This customer has no unpaid invoices.</div> : null}
+          {!items.length ? (
+            <div className="empty"><strong>No open items</strong>This customer has no unpaid invoices. There is nothing to send.</div>
+          ) : null}
         </div>
 
-        <p className="sub print-only" style={{ marginTop: 18 }}>
-          Plus Tensions · statement of open items on {dateOnly(today)}. Payments received after this date are not shown.
-        </p>
-      </section>
+        <footer className="mi-statement-foot">
+          Statement of open items on {dateOnly(today)}. Payments received after this date are not shown.
+        </footer>
+      </article>
     </Shell>
   );
 }

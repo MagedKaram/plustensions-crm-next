@@ -5,10 +5,14 @@
 // hard delete (accounting.delete) are shown only to roles that have the permission; the actions
 // check it again. Records in a locked quarter (lib/periods.ts) cannot be changed.
 
-import Link from 'next/link';
+import { Fragment } from 'react';
 import { notFound } from 'next/navigation';
 
+import { BigMoney } from '../invoices/Dashboard';
+import { statusLabel } from '../invoices/ListPanels';
+import { UI } from '../NavIcon';
 import { Shell } from '../Shell';
+import { categoryLabel } from '../purchases/period';
 
 import { ActionForm, type FormAction } from './ActionForm';
 import { RecordBadges } from './parts';
@@ -21,9 +25,7 @@ import {
   inputValue,
   isRecordStatus,
   RECORD_STATUSES,
-  STATUS_LABELS,
   totalMismatch,
-  totalMismatchMessage,
   type FieldDef,
 } from '@/lib/accounting/fields';
 import { displayValue as val, parseLineItems } from '@/lib/accounting/format';
@@ -32,7 +34,8 @@ import { recordDetailReturnPath, requireAccountingPage } from '@/lib/accounting/
 import { getRecord, isDuplicateRecord, isVoided, type AccountingRecord } from '@/lib/accounting/records';
 import { describeAuditDetails, listAudit, type AuditEntry } from '@/lib/audit';
 import { publicErrorMessage } from '@/lib/errors';
-import { dateTime, money } from '@/lib/format';
+import { dateTime, money, shortDate, shortDateTime, toNumber } from '@/lib/format';
+import { actorLabel } from '@/lib/invoice-detail';
 import { can } from '@/lib/permissions';
 import { listPeriodLocks, quarterOf } from '@/lib/periods';
 
@@ -53,17 +56,21 @@ type Props = {
   actions: RecordDetailActions;
 };
 
-const dangerPanel = { border: '1px solid #f0a6a6' } as const;
-const warnBox = {
-  background: 'var(--warn-soft)',
-  color: 'var(--warn)',
-  border: '1px solid var(--warn)',
-  borderRadius: 'var(--radius-sm)',
-  padding: '11px 14px',
-  fontWeight: 600,
-  fontSize: 13,
-  marginBottom: 18,
-} as const;
+/** Wording per kind (nav names "Goods invoices" and "Expenses"). */
+const COPY: Record<AccountingKind, { list: string; one: string; One: string }> = {
+  goods: { list: 'Goods invoices', one: 'goods invoice', One: 'Goods invoice' },
+  expenses: { list: 'Expenses', one: 'expense', One: 'Expense' },
+};
+
+/** '2026-Q4' -> 'Q4 2026'. */
+const quarterText = (period: string) => (/^\d{4}-Q\d$/.test(period) ? `${period.slice(5)} ${period.slice(0, 4)}` : period);
+
+/** 'clear_duplicate' -> 'Clear duplicate'. */
+const sentence = (text: string) => {
+  const s = text.replace(/_/g, ' ').trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '—';
+};
+
 const fieldGrid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0 16px' } as const;
 
 function FieldInput({ def, record, idPrefix }: { def: FieldDef; record: AccountingRecord; idPrefix: string }) {
@@ -100,7 +107,6 @@ function FieldInput({ def, record, idPrefix }: { def: FieldDef; record: Accounti
           pattern="[A-Za-z]{3}"
           title="3-letter currency code, for example EUR"
           defaultValue={value}
-          style={{ textTransform: 'uppercase' }}
         />
       );
       break;
@@ -111,10 +117,10 @@ function FieldInput({ def, record, idPrefix }: { def: FieldDef; record: Accounti
       const known = isRecordStatus(value);
       control = (
         <select id={id} name={def.name} defaultValue={known ? value : ''}>
-          {!known ? <option value="">{`Keep current (${value || 'none'})`}</option> : null}
+          {!known ? <option value="">{`Keep current (${value ? statusLabel(value) : 'none'})`}</option> : null}
           {RECORD_STATUSES.map((status) => (
             <option key={status} value={status}>
-              {STATUS_LABELS[status]}
+              {statusLabel(status)}
             </option>
           ))}
         </select>
@@ -136,48 +142,80 @@ function FieldInput({ def, record, idPrefix }: { def: FieldDef; record: Accounti
   );
 }
 
+/** A description list of the rows that have a column in this record (or are always shown). */
+function Facts({ rows }: { rows: Array<{ label: string; value: React.ReactNode; show?: boolean }> }) {
+  const visible = rows.filter((row) => row.show !== false);
+  if (!visible.length) return <p className="muted">Nothing recorded.</p>;
+  return (
+    <dl className="dl">
+      {visible.map((row) => (
+        <Fragment key={row.label}>
+          <dt>{row.label}</dt>
+          <dd>{row.value}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
+function FactPanel({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="panel" aria-label={title}>
+      <div className="panel-head">
+        <h2>{title}</h2>
+      </div>
+      {children}
+    </section>
+  );
+}
+
 function History({ entries }: { entries: AuditEntry[] }) {
   if (!entries.length) return null;
   return (
-    <div className="panel">
+    <section className="panel" aria-labelledby="history-title">
       <div className="panel-head">
-        <h2>History</h2>
-        <span className="pill">{`${entries.length} change(s)`}</span>
+        <div>
+          <h2 id="history-title">History</h2>
+          <p>{`${entries.length} ${entries.length === 1 ? 'change' : 'changes'} made in the CRM`}</p>
+        </div>
       </div>
-      <div className="table-wrap cards">
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">When</th>
-              <th scope="col">Who</th>
-              <th scope="col">Action</th>
-              <th scope="col">Details</th>
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map((entry) => (
-              <tr key={entry.id}>
-                <td data-label="When" className="mono">{dateTime(entry.created_at)}</td>
-                <td data-label="Who">{entry.actor || '—'}</td>
-                <td data-label="Action">{entry.action.replace('_', ' ')}</td>
-                <td data-label="Details" style={{ wordBreak: 'break-word' }}>
-                  {describeAuditDetails(entry.details) || '—'}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <ol className="pt-timeline">
+        {entries.map((entry) => {
+          const details = describeAuditDetails(entry.details);
+          return (
+            <li key={entry.id}>
+              <div className="pt-timeline-main">
+                <span className="strong">{sentence(entry.action)}</span>
+                {details ? <span className="pt-timeline-details">{details}</span> : null}
+              </div>
+              <div className="sub">
+                <time title={dateTime(entry.created_at)}>{shortDateTime(entry.created_at)}</time>
+                {entry.actor ? <>, by {actorLabel(entry.actor)}</> : null}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function Notice({ tone = 'warn', children }: { tone?: 'warn' | 'danger' | 'info'; children: React.ReactNode }) {
+  return (
+    <div className={`alert ${tone}`} role={tone === 'danger' ? 'alert' : 'status'}>
+      {UI.alert}
+      <div>{children}</div>
     </div>
   );
 }
 
 export async function RecordDetail({ kind, id, actions }: Props) {
   const cfg = accountingKind(kind);
+  const copy = COPY[cfg.kind];
   // Page render: redirect (login / denied) instead of throwing into app/error.tsx.
   const user = await requireAccountingPage(recordDetailReturnPath(cfg, id));
-  const labels = cfg.labels;
   const numericId = Number(id);
+  const trail = [{ href: cfg.listPath, label: copy.list }];
 
   if (!Number.isSafeInteger(numericId) || numericId <= 0) notFound();
 
@@ -193,10 +231,10 @@ export async function RecordDetail({ kind, id, actions }: Props) {
 
   if (error) {
     return (
-      <Shell title={labels.singular} crumb={labels.singular}>
+      <Shell title={copy.One} trail={trail}>
         <div className="panel error-panel" role="alert">
           <div className="panel-head">
-            <h2>{`${labels.sentence} could not be loaded`}</h2>
+            <h2>{`This ${copy.one} could not be loaded`}</h2>
             <span className="pill">Database</span>
           </div>
           <div className="msg">{error}</div>
@@ -234,227 +272,244 @@ export async function RecordDetail({ kind, id, actions }: Props) {
   const canVoid = can(user.role, 'accounting.void');
   const canDelete = can(user.role, 'accounting.delete');
 
+  const lockedText = lockedPeriod ? quarterText(lockedPeriod) : '';
   const blockedReason = lockedPeriod
-    ? `${lockedPeriod} is locked. Unlock it on the Periods page to change this record.`
+    ? `${lockedText} is locked. Unlock it under Close a quarter to change this ${copy.one}.`
     : voided
-      ? 'This record is voided. Restore it to change it.'
+      ? `This ${copy.one} is voided. Restore it to change it.`
       : undefined;
-  const lockBlockedReason = lockedPeriod ? `${lockedPeriod} is locked. Unlock it on the Periods page first.` : undefined;
+  const lockBlockedReason = lockedPeriod ? `${lockedText} is locked. Unlock it under Close a quarter first.` : undefined;
 
   const bind = (action: RecordActionFn): FormAction => action.bind(null, numericId);
   const editable = FIELD_DEFS.filter((def) => columns.has(def.name));
   const number = (invoice.invoice_number as string) || `#${numericId}`;
+  const name = `${copy.one} ${number}`;
+  const supplier = String(invoice.company_name || 'Unknown supplier');
+  const has = (key: string) => key in invoice;
+  const amount = (key: string) => (has(key) ? <span className="money">{money(invoice[key] as string | null, currency)}</span> : '—');
+  const mono = (key: string) => (invoice[key] ? <span className="mono">{val(invoice, key)}</span> : '—');
+  const invoiceDate = invoice.invoice_date ? shortDate(invoice.invoice_date as string | Date) : null;
+  const totalNumber = toNumber(invoice.total_amount as string | number | null) ?? 0;
 
-  const headerActions = (
-    <>
-      <Link className="btn ghost" href={cfg.listPath}>
-        {`Back to ${labels.plural}`}
-      </Link>
-      {invoice.google_drive_url ? (
-        <a className="btn" href={String(invoice.google_drive_url)} target="_blank" rel="noopener">
-          Open in Drive
-        </a>
-      ) : null}
-    </>
-  );
+  const headerActions = invoice.google_drive_url ? (
+    <a className="btn ghost" href={String(invoice.google_drive_url)} target="_blank" rel="noopener">
+      Open file in Drive
+    </a>
+  ) : undefined;
+
+  const subtitle = [invoice.invoice_number ? `Invoice ${String(invoice.invoice_number)}` : 'No invoice number', invoiceDate ?? 'no invoice date'].join(', ');
 
   return (
-    <Shell
-      title={String(invoice.company_name || labels.singular)}
-      subtitle={`${val(invoice, 'invoice_date')} · ${val(invoice, 'invoice_number')}`}
-      crumb={labels.singular}
-      actions={headerActions}
-    >
+    <Shell title={supplier} subtitle={subtitle} trail={trail} actions={headerActions}>
       {voided ? (
-        <div style={warnBox} role="status">
-          {`Voided${invoice.voided_at ? ` on ${dateTime(invoice.voided_at as string)}` : ''}${invoice.voided_by ? ` by ${String(invoice.voided_by)}` : ''}. Reason: ${String(invoice.void_reason || '—')}. It is not counted in totals, reports or exports.`}
-        </div>
+        <Notice>
+          <strong>{`Voided${invoice.voided_at ? ` on ${shortDateTime(invoice.voided_at as string)}` : ''}${invoice.voided_by ? ` by ${actorLabel(String(invoice.voided_by))}` : ''}.`}</strong>{' '}
+          {`Reason: ${String(invoice.void_reason || '—')}. It is not counted in totals, reports or downloads.`}
+        </Notice>
       ) : null}
 
       {lockedPeriod ? (
-        <div style={warnBox} role="status">
-          {`This record is in the locked period ${lockedPeriod}. It cannot be edited, voided or deleted until that period is unlocked.`}
-        </div>
+        <Notice tone="info">{`This ${copy.one} is in ${lockedText}, which is locked. It cannot be edited, voided or deleted until that quarter is unlocked.`}</Notice>
       ) : null}
 
-      {lockError ? (
-        <div className="login-error" role="alert">
-          {`${lockError}. Changes are refused until the lock state can be read.`}
-        </div>
-      ) : null}
+      {lockError ? <Notice tone="danger">{`${lockError}. Changes are refused until the lock state can be read.`}</Notice> : null}
 
       {!invoice.invoice_date ? (
-        <div style={warnBox} role="status">
-          This record has no invoice date, so it is left out of reports and period totals. Set the date below.
-        </div>
+        <Notice>{`This ${copy.one} has no invoice date, so it is left out of reports and quarter totals. Set the date under Edit details.`}</Notice>
       ) : null}
 
       {mismatch ? (
-        <div style={warnBox} role="status">
-          {`Check the amounts: ${totalMismatchMessage(mismatch)}`}
+        <Notice>
+          <strong>Check the amounts.</strong>{' '}
+          {`The total (${money(mismatch.total, currency)}) is not subtotal plus VAT plus shipping minus discount (${money(mismatch.expected, currency)}). The difference is ${money(mismatch.difference, currency)}.`}
+        </Notice>
+      ) : null}
+
+      {/* Stays mounted after the mark is cleared (hidden), so its success message survives. */}
+      {duplicate || canEdit ? (
+        <div className={duplicate ? 'alert warn pt-dup' : 'pt-dup-wrap'} role={duplicate ? 'status' : undefined}>
+          {duplicate ? UI.alert : null}
+          <div className="pt-dup-body">
+            {duplicate ? (
+              <p>
+                <strong>{`Marked as a duplicate.`}</strong>{' '}
+                {`It is not counted in totals.${canEdit ? ' If it is not a duplicate, clear the mark: the status becomes Processed.' : ''}`}
+              </p>
+            ) : null}
+            {canEdit ? (
+              <ActionForm
+                key="clear-duplicate"
+                action={bind(actions.clearDuplicate)}
+                submitLabel="Clear duplicate mark"
+                pendingLabel="Clearing…"
+                submitClassName="btn ghost small"
+                submitAriaLabel={`Clear duplicate mark of ${name}`}
+                disabledReason={blockedReason}
+                hidden={!duplicate}
+              />
+            ) : null}
+          </div>
         </div>
       ) : null}
 
-      <section className="kpis" aria-label="Amounts">
-        <div className="kpi">
-          <div className="kpi-label">Subtotal</div>
-          <div className="kpi-value">{money(invoice.subtotal_excl_vat as string | null, currency)}</div>
-          <div className="kpi-hint">Excl. VAT</div>
+      <section className="panel pt-band" aria-label="Summary">
+        <div className="pt-band-item pt-band-total">
+          <span className="pt-band-label">Total incl. VAT</span>
+          <span className="pt-band-value">
+            <BigMoney amount={totalNumber} currency={currency || 'EUR'} />
+          </span>
         </div>
-        <div className="kpi">
-          <div className="kpi-label">Shipping</div>
-          <div className="kpi-value">{money(invoice.shipping_amount as string | null, currency)}</div>
+        <div className="pt-band-item">
+          <span className="pt-band-label">Status</span>
+          <RecordBadges cfg={cfg} record={invoice} />
         </div>
-        <div className="kpi">
-          <div className="kpi-label">Discount</div>
-          <div className="kpi-value">{money(invoice.discount_amount as string | null, currency)}</div>
+        <div className="pt-band-item">
+          <span className="pt-band-label">Invoice date</span>
+          <span className="strong">{invoiceDate ?? 'No date'}</span>
         </div>
-        <div className="kpi is-warn">
-          <div className="kpi-label">VAT</div>
-          <div className="kpi-value">{money(invoice.vat_amount as string | null, currency)}</div>
-          <div className="kpi-hint">{val(invoice, 'vat_rate')}</div>
-        </div>
-        <div className="kpi is-primary">
-          <div className="kpi-label">Total</div>
-          <div className="kpi-value">{money(invoice.total_amount as string | null, currency)}</div>
-          <div className="kpi-hint">Incl. VAT</div>
+        <div className="pt-band-item">
+          <span className="pt-band-label">Quarter</span>
+          <span className="strong">{period ? `${quarterText(period)}${lockedPeriod ? ', locked' : ''}` : '—'}</span>
         </div>
       </section>
 
       <div className="grid-2">
-        <div className="panel">
-          <div className="panel-head">
-            <h2>Invoice details</h2>
-            <RecordBadges cfg={cfg} record={invoice} />
-          </div>
+        <FactPanel title="Supplier">
+          <Facts
+            rows={[
+              { label: 'Company', value: supplier },
+              { label: 'Invoice number', value: mono('invoice_number'), show: has('invoice_number') },
+              { label: 'Category', value: invoice.category ? categoryLabel(invoice.category) : '—', show: has('category') },
+            ]}
+          />
+        </FactPanel>
+        <FactPanel title="Amounts">
+          <Facts
+            rows={[
+              { label: 'Subtotal excl. VAT', value: amount('subtotal_excl_vat'), show: has('subtotal_excl_vat') },
+              { label: 'Shipping', value: amount('shipping_amount'), show: has('shipping_amount') },
+              { label: 'Discount', value: amount('discount_amount'), show: has('discount_amount') },
+              { label: 'Total incl. VAT', value: <strong>{amount('total_amount')}</strong>, show: has('total_amount') },
+              { label: 'Currency', value: val(invoice, 'currency'), show: has('currency') },
+            ]}
+          />
+        </FactPanel>
+      </div>
 
-          <div className="table-wrap">
+      <div className="grid-2">
+        <FactPanel title="VAT">
+          <Facts
+            rows={[
+              { label: 'VAT number', value: mono('vat_number'), show: has('vat_number') },
+              { label: 'VAT rate', value: val(invoice, 'vat_rate'), show: has('vat_rate') },
+              { label: 'VAT amount', value: amount('vat_amount'), show: has('vat_amount') },
+            ]}
+          />
+        </FactPanel>
+        <FactPanel title="Payment">
+          <Facts
+            rows={[
+              { label: 'Payment method', value: invoice.payment_method ? sentence(String(invoice.payment_method)) : '—', show: has('payment_method') },
+              { label: 'IBAN', value: mono('iban'), show: has('iban') },
+              { label: 'Payment reference', value: mono('payment_reference'), show: has('payment_reference') },
+            ]}
+          />
+        </FactPanel>
+      </div>
+
+      <div className="grid-2">
+        <FactPanel title="File">
+          <Facts
+            rows={[
+              {
+                label: 'File',
+                value: invoice.google_drive_url ? (
+                  <a href={String(invoice.google_drive_url)} target="_blank" rel="noopener">
+                    Open in Drive
+                  </a>
+                ) : (
+                  'No file in Drive'
+                ),
+              },
+              { label: 'Processed file', value: mono('processed_file_name'), show: has('processed_file_name') },
+              { label: 'Source file', value: mono('source_file_name'), show: has('source_file_name') },
+              { label: 'Read on', value: invoice.processed_at ? shortDateTime(invoice.processed_at as string) : '—', show: has('processed_at') },
+            ]}
+          />
+        </FactPanel>
+        <FactPanel title="Notes">
+          <Facts
+            rows={[
+              { label: 'Notes', value: <span className="pt-pre">{val(invoice, 'notes')}</span>, show: has('notes') },
+              { label: 'Review reason', value: <span className="pt-pre">{val(invoice, 'review_reason')}</span>, show: has('review_reason') },
+            ]}
+          />
+        </FactPanel>
+      </div>
+
+      <section className="panel" aria-labelledby="lines-title">
+        <div className="panel-head">
+          <div>
+            <h2 id="lines-title">Line items</h2>
+            <p>{lineItems.length ? `${lineItems.length} ${lineItems.length === 1 ? 'line' : 'lines'} read from the file` : 'Read from the file'}</p>
+          </div>
+        </div>
+
+        {lineItems.length ? (
+          <div className="table-wrap cards">
             <table>
+              <caption className="visually-hidden">{`Line items of ${name}`}</caption>
+              <thead>
+                <tr>
+                  <th scope="col" className="num pt-hide-phone">#</th>
+                  <th scope="col">Description</th>
+                  <th scope="col" className="num">Quantity</th>
+                  <th scope="col" className="num">Unit price</th>
+                  <th scope="col" className="num pt-hide-phone">Net</th>
+                  <th scope="col" className="num pt-hide-phone">VAT rate</th>
+                  <th scope="col" className="num pt-hide-phone">VAT</th>
+                  <th scope="col" className="num">Total</th>
+                </tr>
+              </thead>
               <tbody>
-                {[
-                  ['Company', 'company_name', 'strong'],
-                  ['Invoice number', 'invoice_number', 'mono'],
-                  ['Invoice date', 'invoice_date', 'mono'],
-                  ['Period', '', 'mono'],
-                  ['VAT number', 'vat_number', 'mono'],
-                  ['Currency', 'currency', ''],
-                  ['Category', 'category', ''],
-                  ['Payment method', 'payment_method', ''],
-                  ['IBAN', 'iban', 'mono'],
-                  ['Payment reference', 'payment_reference', 'mono'],
-                  ['Processed file', 'processed_file_name', 'mono'],
-                  ['Source file', 'source_file_name', 'mono'],
-                ]
-                  .filter(([, key]) => !key || key in invoice || key === 'company_name')
-                  .map(([label, key, className]) => (
-                    <tr key={label}>
-                      <th scope="row" className="muted" style={{ fontWeight: 500, textAlign: 'left' }}>
-                        {label}
-                      </th>
-                      <td className={className} style={{ wordBreak: 'break-all' }}>
-                        {key ? val(invoice, key) : period ? `${period}${lockedPeriod ? ' (locked)' : ''}` : '—'}
-                      </td>
-                    </tr>
-                  ))}
+                {lineItems.map((item, idx) => (
+                  <tr key={idx}>
+                    <td data-label="Line" className="num muted pt-hide-phone">{item.item_order}</td>
+                    <td data-label="Description">
+                      <span className="main-cell">{item.description || '—'}</span>
+                    </td>
+                    <td data-label="Quantity" className="num">{item.quantity || '—'}</td>
+                    <td data-label="Unit price" className="num nowrap">{item.unit_price || '—'}</td>
+                    <td data-label="Net" className="num nowrap muted pt-hide-phone">{item.net_amount || '—'}</td>
+                    <td data-label="VAT rate" className="num nowrap muted pt-hide-phone">{item.vat_rate || '—'}</td>
+                    <td data-label="VAT" className="num nowrap muted pt-hide-phone">{item.vat_amount || '—'}</td>
+                    <td data-label="Total" className="num money">{item.gross_amount || '—'}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
-
-          {canEdit ? (
-            // Stays mounted after the mark is cleared (hidden), so its success message survives.
-            <div style={duplicate ? { marginTop: 16 } : undefined}>
-              <ActionForm
-                key="clear-duplicate"
-                action={bind(actions.clearDuplicate)}
-                submitLabel="Clear duplicate"
-                pendingLabel="Clearing…"
-                submitClassName="btn ghost"
-                submitAriaLabel={`Clear duplicate mark of ${labels.lower} ${number}`}
-                disabledReason={blockedReason}
-                hidden={!duplicate}
-              >
-                <p className="muted" style={{ marginBottom: 10 }}>
-                  {`This ${labels.lower} is marked as a duplicate and is not counted in totals. If it is not a duplicate, clear the mark (status becomes success).`}
-                </p>
-              </ActionForm>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="panel">
-          <div className="panel-head">
-            <h2>Void</h2>
-            <span className="pill">Soft delete</span>
+        ) : (
+          <div className="empty">
+            <strong>No line items</strong>
+            {`This ${copy.one} was read without separate lines. The totals above are what counts.`}
           </div>
+        )}
+      </section>
 
-          {!canVoid ? (
-            <p className="muted">Your role cannot void or restore records.</p>
-          ) : !hasVoidColumns ? (
-            <>
-              <p className="muted" id="void-unavailable">
-                Voiding needs database migration 002 (voided_at column on {cfg.table}). Until it is applied,
-                only the hard delete below is available.
-              </p>
-              <button
-                className="btn ghost"
-                type="button"
-                disabled
-                title="Voiding needs database migration 002 (voided_at column)."
-                aria-describedby="void-unavailable"
-              >
-                Void
-              </button>
-            </>
-          ) : voided ? (
-            // Void and Restore share one key: the same ActionForm instance switches action, so the
-            // success message of one survives the re-render that shows the other.
-            <ActionForm
-              key="void-restore"
-              action={bind(actions.restore)}
-              submitLabel="Restore"
-              pendingLabel="Restoring…"
-              submitAriaLabel={`Restore ${labels.lower} ${number}`}
-              disabledReason={lockBlockedReason}
-            >
-              <p className="muted" style={{ marginBottom: 12 }}>
-                Restoring makes the record count in totals, reports and exports again.
-              </p>
-            </ActionForm>
-          ) : (
-            <ActionForm
-              key="void-restore"
-              action={bind(actions.void)}
-              submitLabel="Void"
-              pendingLabel="Voiding…"
-              submitClassName="btn danger"
-              submitAriaLabel={`Void ${labels.lower} ${number}`}
-              disabledReason={lockBlockedReason}
-            >
-              <p className="muted" style={{ marginBottom: 12 }}>
-                A voided record stays in the database (and can be restored) but is left out of totals,
-                reports and exports.
-              </p>
-              <div className="field">
-                <label htmlFor="void_reason">Reason (required)</label>
-                <input id="void_reason" name="void_reason" required maxLength={500} autoComplete="off" />
-              </div>
-            </ActionForm>
-          )}
-        </div>
-      </div>
-
-      <div className="panel">
-        <div className="panel-head">
-          <h2>{canEdit ? 'Edit record' : 'Review & notes'}</h2>
-          <span className="pill">Manual edit</span>
-        </div>
-
-        {canEdit && editable.length ? (
+      {canEdit && editable.length ? (
+        <section className="panel" aria-labelledby="edit-title">
+          <div className="panel-head">
+            <div>
+              <h2 id="edit-title">Edit details</h2>
+              <p>Correct what was read from the file. Only the fields you change are saved.</p>
+            </div>
+          </div>
           <ActionForm action={bind(actions.save)} submitLabel="Save changes" pendingLabel="Saving…" disabledReason={blockedReason}>
-            <fieldset disabled={Boolean(blockedReason)} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-              <legend className="muted" style={{ fontSize: 12.5, marginBottom: 12 }}>
-                Amounts take a decimal comma or dot (1234,50). The total should equal subtotal + VAT + shipping − discount; a
-                mismatch is saved with a warning.
+            <fieldset disabled={Boolean(blockedReason)} className="pt-fieldset">
+              <legend className="muted pt-legend">
+                Amounts take a decimal comma or dot (1234,50). The total should be the subtotal plus VAT plus shipping minus the
+                discount; a total that does not add up is saved with a warning.
               </legend>
               <div style={fieldGrid}>
                 {editable.map((def) => (
@@ -463,103 +518,123 @@ export async function RecordDetail({ kind, id, actions }: Props) {
               </div>
             </fieldset>
           </ActionForm>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <tbody>
-                <tr>
-                  <th scope="row" className="muted" style={{ fontWeight: 500, textAlign: 'left' }}>Notes</th>
-                  <td>{val(invoice, 'notes')}</td>
-                </tr>
-                <tr>
-                  <th scope="row" className="muted" style={{ fontWeight: 500, textAlign: 'left' }}>Review reason</th>
-                  <td>{val(invoice, 'review_reason')}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        )}
 
-        {!locksAvailable ? (
-          <p className="muted" style={{ marginTop: 12, fontSize: 12.5 }}>
-            Period locks are not set up yet (migration 002), so no period is locked.
-          </p>
-        ) : null}
-      </div>
-
-      <div className="panel">
-        <div className="panel-head">
-          <h2>Line items</h2>
-          <span className="pill">{lineItems.length} row(s)</span>
-        </div>
-
-        {lineItems.length ? (
-          <div className="table-wrap cards">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col" className="num">#</th>
-                  <th scope="col">Description</th>
-                  <th scope="col" className="num">Qty</th>
-                  <th scope="col" className="num">Unit price</th>
-                  <th scope="col" className="num">Net</th>
-                  <th scope="col">VAT rate</th>
-                  <th scope="col" className="num">VAT</th>
-                  <th scope="col" className="num">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lineItems.map((item, idx) => (
-                  <tr key={idx}>
-                    <td data-label="#" className="num mono">{item.item_order}</td>
-                    <td data-label="Description" className="strong">{item.description}</td>
-                    <td data-label="Qty" className="num">{item.quantity}</td>
-                    <td data-label="Unit price" className="money muted">{item.unit_price}</td>
-                    <td data-label="Net" className="money muted">{item.net_amount}</td>
-                    <td data-label="VAT rate">{item.vat_rate}</td>
-                    <td data-label="VAT" className="money muted">{item.vat_amount}</td>
-                    <td data-label="Total" className="money">{item.gross_amount}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="empty">
-            <strong>No line items extracted</strong>
-            {`This ${labels.lower} was stored without itemised lines.`}
-          </div>
-        )}
-      </div>
+          {!locksAvailable ? (
+            <p className="muted pt-small">Quarter locks are not set up yet (migration 002), so no quarter is locked.</p>
+          ) : null}
+        </section>
+      ) : null}
 
       <History entries={history} />
 
-      {canDelete ? (
-        <div className="panel" style={dangerPanel}>
+      {canVoid || canDelete ? (
+        // A voided record shows Restore here, which is harmless: the panel then drops the danger
+        // colour (Delete keeps its own red button). Same section either way, so the shared
+        // void / restore ActionForm below stays mounted and keeps its outcome message.
+        <section className={voided && canVoid ? 'panel' : 'panel danger-zone'} aria-labelledby="danger-title">
           <div className="panel-head">
-            <h2>{`Delete ${labels.singular}`}</h2>
-            <span className="pill">Danger zone</span>
+            <div>
+              <h2 id="danger-title">{voided ? 'Restore or delete' : 'Void or delete'}</h2>
+              <p>{voided ? 'Bring it back into the totals, or remove it for good.' : 'Take it out of the totals, or remove it for good.'}</p>
+            </div>
           </div>
 
-          <p className="muted" style={{ marginBottom: 12 }}>
-            This permanently removes this invoice from the CRM database and its file from Drive. To keep it out of
-            totals instead, use Void. To confirm, type DELETE below.
-          </p>
+          <div className="pt-danger-rows">
+            {canVoid ? (
+              <div className="pt-danger-row">
+                <div className="pt-danger-text">
+                  <strong>{voided ? `Restore this ${copy.one}` : `Void this ${copy.one}`}</strong>
+                  <span className="muted">
+                    {!hasVoidColumns
+                      ? `Voiding needs database migration 002 (voided_at column on ${cfg.table}). Until it is applied, only delete is available.`
+                      : voided
+                        ? 'It counts in totals, reports and downloads again.'
+                        : 'It stays in the records and can be restored, but no longer counts in totals, reports or downloads.'}
+                  </span>
+                </div>
+                {!hasVoidColumns ? (
+                  <button className="btn danger ghost" type="button" disabled title="Voiding needs database migration 002 (voided_at column).">
+                    Void
+                  </button>
+                ) : voided ? (
+                  // Void and Restore share one key: the same ActionForm instance switches action, so the
+                  // success message of one survives the re-render that shows the other.
+                  <ActionForm
+                    key="void-restore"
+                    action={bind(actions.restore)}
+                    submitLabel="Restore"
+                    pendingLabel="Restoring…"
+                    submitClassName="btn ghost"
+                    submitAriaLabel={`Restore ${name}`}
+                    disabledReason={lockBlockedReason}
+                    className="pt-danger-action"
+                  />
+                ) : (
+                  <ActionForm
+                    key="void-restore"
+                    action={bind(actions.void)}
+                    submitLabel="Void…"
+                    pendingLabel="Voiding…"
+                    submitClassName="btn danger ghost"
+                    submitAriaLabel={`Void ${name}`}
+                    disabledReason={lockBlockedReason}
+                    className="pt-danger-action"
+                    dialog={{
+                      title: `Void this ${copy.one}?`,
+                      description: `${supplier}, ${name}. It stays in the records and can be restored later, but it no longer counts in totals, reports or downloads.`,
+                      confirmLabel: `Void ${copy.one}`,
+                      confirmClassName: 'btn danger',
+                    }}
+                  >
+                    <div className="field">
+                      <label htmlFor="void_reason">Reason</label>
+                      <input id="void_reason" name="void_reason" required maxLength={500} autoComplete="off" placeholder="For example: sent twice by the supplier" />
+                    </div>
+                  </ActionForm>
+                )}
+              </div>
+            ) : null}
 
-          <ActionForm
-            action={bind(actions.delete)}
-            submitLabel={`Delete ${labels.singular}`}
-            pendingLabel="Deleting…"
-            submitClassName="btn danger"
-            submitAriaLabel={`Delete ${labels.lower} ${number} for good`}
-            disabledReason={lockBlockedReason}
-          >
-            <div className="field">
-              <label htmlFor="delete_confirmation">Confirmation</label>
-              <input id="delete_confirmation" name="delete_confirmation" placeholder="Type DELETE" autoComplete="off" required />
-            </div>
-          </ActionForm>
-        </div>
+            {canDelete ? (
+              <div className="pt-danger-row">
+                <div className="pt-danger-text">
+                  <strong>{`Delete this ${copy.one} for good`}</strong>
+                  <span className="muted">Removes the record from the CRM and its file from Drive. This cannot be undone.</span>
+                </div>
+                <ActionForm
+                  action={bind(actions.delete)}
+                  submitLabel="Delete…"
+                  pendingLabel="Deleting…"
+                  submitClassName="btn danger"
+                  submitAriaLabel={`Delete ${name} for good`}
+                  disabledReason={lockBlockedReason}
+                  className="pt-danger-action"
+                  dialog={{
+                    title: `Delete this ${copy.one} for good?`,
+                    description: (
+                      <p className="danger-note">
+                        {`${supplier}, ${name}: the record and its file in Drive are removed. This cannot be undone. To keep it out of the totals instead, void it.`}
+                      </p>
+                    ),
+                    confirmLabel: 'Delete for good',
+                    confirmClassName: 'btn danger',
+                  }}
+                >
+                  <div className="field">
+                    <label htmlFor="delete_confirmation">Type DELETE to confirm</label>
+                    <input id="delete_confirmation" name="delete_confirmation" placeholder="DELETE" autoComplete="off" required />
+                  </div>
+                </ActionForm>
+              </div>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {!canEdit && !canVoid && !canDelete ? (
+        <p className="muted pt-small">
+          {`Your role can look at this ${copy.one} but not change it.`}
+        </p>
       ) : null}
     </Shell>
   );

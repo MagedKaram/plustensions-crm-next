@@ -401,3 +401,125 @@ export function statementItems<T extends { status: string | null }>(rows: T[]): 
 export function statementTotals(rows: Array<{ status: string | null; currency: string | null; total: string | number | null }>) {
   return sumByCurrency(statementItems(rows).map((r) => ({ currency: r.currency, amount: r.total })));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Read-only helpers for the refreshed customer pages (UI refresh)
+// ---------------------------------------------------------------------------------------------
+
+export type CustomerListExtra = {
+  customer_key: string;
+  /** Newest invoice date of the group (sent_at, invoice_date or created_at; see invoiceDateExpression). */
+  last_invoice_at: DbTimestamp | null;
+  /** Overdue (pending and past due) amount per currency. */
+  overdue_totals: CurrencyAmount[];
+};
+
+/**
+ * Last invoice date and overdue amounts per currency for the given customer keys (the keys of a
+ * getCustomers() page). Same grouping as getCustomers (customerCtes), so the keys line up.
+ */
+export async function getCustomerListExtras(keys: string[]): Promise<Map<string, CustomerListExtra>> {
+  const wanted = [...new Set(keys.map((k) => String(k ?? '')).filter(Boolean))].slice(0, 1000);
+  const result = new Map<string, CustomerListExtra>();
+  if (!wanted.length) return result;
+  const columns = await invoiceOptionalColumns();
+  const rows = await query<CustomerListExtra>(
+    `
+    WITH ${customerCtes(columns)},
+    overdue_currency AS (
+      SELECT customer_key, currency, COALESCE(SUM(total), 0) AS amount
+      FROM normalized WHERE is_overdue
+      GROUP BY customer_key, currency
+    ),
+    latest_date AS (
+      SELECT customer_key, MAX(sort_date) AS last_invoice_at
+      FROM normalized GROUP BY customer_key
+    )
+    SELECT latest_date.customer_key, latest_date.last_invoice_at,
+      COALESCE((
+        SELECT json_agg(json_build_object('currency', o.currency, 'amount', o.amount) ORDER BY o.currency)
+        FROM overdue_currency o WHERE o.customer_key = latest_date.customer_key
+      ), '[]'::json) AS overdue_totals
+    FROM latest_date
+    WHERE latest_date.customer_key = ANY($1::text[])
+    `,
+    [wanted],
+  );
+  for (const row of rows) {
+    result.set(row.customer_key, { ...row, overdue_totals: Array.isArray(row.overdue_totals) ? row.overdue_totals : [] });
+  }
+  return result;
+}
+
+type TotalsSource = Pick<CustomerInvoice, 'status' | 'total' | 'currency'>;
+
+export type CustomerTotals = {
+  /** Every listed invoice except those still being sent. */
+  invoiced: { count: number; totals: Array<{ currency: string; amount: number }> };
+  /** Paid invoices, any year. */
+  paid: { count: number; totals: Array<{ currency: string; amount: number }> };
+};
+
+/** Invoiced and paid per currency for one customer's listed invoices ('sending' rows are not counted). */
+export function customerTotals(rows: TotalsSource[]): CustomerTotals {
+  const counted = rows.filter((r) => !isStatus(r, 'sending'));
+  const paid = counted.filter((r) => isStatus(r, 'paid'));
+  const group = (list: TotalsSource[]) => ({
+    count: list.length,
+    totals: sumByCurrency(list.map((r) => ({ currency: r.currency, amount: r.total }))),
+  });
+  return { invoiced: group(counted), paid: group(paid) };
+}
+
+export type CustomerMonth = { monthKey: string; paid: number; open: number; overdue: number; count: number };
+
+type MonthSource = Pick<CustomerInvoice, 'status' | 'total' | 'currency' | 'is_overdue' | 'invoice_day'>;
+
+/**
+ * One customer's invoices per month ('YYYY-MM' keys given, oldest first) in one currency, split by
+ * where they stand today: paid, open (pending, not due yet) and overdue. Other statuses are left out.
+ */
+export function customerMonthlySplit(rows: MonthSource[], currency: string, monthKeys: string[]): CustomerMonth[] {
+  const byMonth = new Map(monthKeys.map((key) => [key, { monthKey: key, paid: 0, open: 0, overdue: 0, count: 0 }]));
+  for (const row of rows) {
+    if (String(row.currency ?? '') !== currency) continue;
+    const month = byMonth.get(String(row.invoice_day ?? '').slice(0, 7));
+    if (!month) continue;
+    const amount = Number(row.total ?? 0) || 0;
+    if (isStatus(row, 'paid')) month.paid += amount;
+    else if (isStatus(row, 'pending')) {
+      if (row.is_overdue) month.overdue += amount;
+      else month.open += amount;
+    } else continue;
+    month.count += 1;
+  }
+  const round = (v: number) => Math.round(v * 100) / 100;
+  return [...byMonth.values()].map((m) => ({ ...m, paid: round(m.paid), open: round(m.open), overdue: round(m.overdue) }));
+}
+
+export type CustomerCounts = { customers: number; withOpen: number; withOverdue: number };
+
+/**
+ * Number of customers, and how many of them have open (pending) or overdue invoices, over ALL
+ * customers (not capped like getCustomers). Same grouping as getCustomers (customerCtes).
+ */
+export async function getCustomerCounts(): Promise<CustomerCounts> {
+  const columns = await invoiceOptionalColumns();
+  const rows = await query<{ customers: number; with_open: number; with_overdue: number }>(
+    `
+    WITH ${customerCtes(columns)},
+    summary AS (
+      SELECT customer_key,
+        BOOL_OR(status = 'pending') AS has_open,
+        BOOL_OR(is_overdue) AS has_overdue
+      FROM normalized GROUP BY customer_key
+    )
+    SELECT COUNT(*)::int AS customers,
+      COUNT(*) FILTER (WHERE has_open)::int AS with_open,
+      COUNT(*) FILTER (WHERE has_overdue)::int AS with_overdue
+    FROM summary
+    `,
+  );
+  const row = rows[0];
+  return { customers: Number(row?.customers ?? 0), withOpen: Number(row?.with_open ?? 0), withOverdue: Number(row?.with_overdue ?? 0) };
+}

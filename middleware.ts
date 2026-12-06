@@ -10,7 +10,8 @@ import { SESSION_COOKIE, safeNextPath, sessionRole, verifySessionToken } from '@
 
 const LOGIN_MAX_BODY_BYTES = 16 * 1024;
 
-const PUBLIC = ['/login', '/api/login', '/api/logout', '/api/health'];
+// The logo is the favicon and is shown on the sign-in page, so it must load before sign-in.
+const PUBLIC = ['/login', '/api/login', '/api/logout', '/api/health', '/plustensions-logo.png'];
 
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;

@@ -5,7 +5,7 @@
 import { bookableSql, totalsFilterSql, voidedSql, type IncludeMode } from './bookable';
 import { getRecordColumns } from './columns';
 import { accountingKind, type AccountingKind, type AccountingKindConfig } from './kinds';
-import { CURRENCY_SQL, type ColumnSet, type SqlQuery } from './sql';
+import { buildRecordFilters, CURRENCY_SQL, type ColumnSet, type RecordFilters, type SqlQuery } from './sql';
 
 type TableRef = Pick<AccountingKindConfig, 'table'>;
 
@@ -251,4 +251,153 @@ export async function getQuarterTotals(
     total: row.total,
     vat: row.vat,
   }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Read-only helpers for the purchases charts (goods overview, expenses list). Same rules as above:
+// per currency, the totals filter of `mode` (bookable unless include=all; voided never counts).
+// ---------------------------------------------------------------------------------------------
+
+/** Per-currency count, total and VAT for invoice dates in [from, to). */
+export function buildRangeTotalsQuery(cfg: TableRef, columns: ColumnSet, mode: IncludeMode, from: string, to: string): SqlQuery {
+  return {
+    text: `
+    SELECT ${CURRENCY_SQL} AS currency,
+      COUNT(*)::int AS count,
+      COALESCE(SUM(total_amount), 0)::text AS total,
+      COALESCE(SUM(vat_amount), 0)::text AS vat
+    FROM ${cfg.table}
+    WHERE ${totalsFilterSql(columns, mode)}
+      AND invoice_date >= $1::date
+      AND invoice_date < $2::date
+    GROUP BY 1
+    ORDER BY 1
+    `,
+    params: [from, to],
+  };
+}
+
+/** Per month ('YYYY-MM') and currency: count, total and VAT for invoice dates on or after `from`. */
+export function buildMonthsSinceQuery(cfg: TableRef, columns: ColumnSet, mode: IncludeMode, from: string): SqlQuery {
+  return {
+    text: `
+    SELECT to_char(date_trunc('month', invoice_date), 'YYYY-MM') AS month,
+      ${CURRENCY_SQL} AS currency,
+      COUNT(*)::int AS count,
+      COALESCE(SUM(total_amount), 0)::text AS total,
+      COALESCE(SUM(vat_amount), 0)::text AS vat
+    FROM ${cfg.table}
+    WHERE ${totalsFilterSql(columns, mode)}
+      AND invoice_date >= $1::date
+    GROUP BY 1, 2
+    ORDER BY 1, 2
+    `,
+    params: [from],
+  };
+}
+
+/** Per category and currency for invoice dates in [from, to); null when the table has no category column. */
+export function buildCategoryTotalsQuery(
+  cfg: TableRef,
+  columns: ColumnSet,
+  mode: IncludeMode,
+  from: string,
+  to: string,
+): SqlQuery | null {
+  if (!columns.has('category')) return null;
+  return {
+    text: `
+    SELECT NULLIF(btrim(category), '') AS category,
+      ${CURRENCY_SQL} AS currency,
+      COUNT(*)::int AS count,
+      COALESCE(SUM(total_amount), 0)::text AS total
+    FROM ${cfg.table}
+    WHERE ${totalsFilterSql(columns, mode)}
+      AND invoice_date >= $1::date
+      AND invoice_date < $2::date
+    GROUP BY 1, 2
+    ORDER BY COALESCE(SUM(total_amount), 0) DESC, 1
+    `,
+    params: [from, to],
+  };
+}
+
+export type RangeTotals = { currency: string; count: number; total: string; vat: string };
+export type MonthCountTotals = { month: string; currency: string; count: number; total: string; vat: string };
+export type CategoryTotals = { category: string | null; currency: string; count: number; total: string };
+
+/** Per-currency totals for invoice dates in [from, to). */
+export async function getRangeTotals(
+  kind: AccountingKind | AccountingKindConfig,
+  mode: IncludeMode,
+  from: string,
+  to: string,
+): Promise<RangeTotals[]> {
+  const cfg = accountingKind(kind);
+  const columns = await getRecordColumns(cfg);
+  const q = buildRangeTotalsQuery(cfg, columns, mode, from, to);
+  return cfg.query<RangeTotals>(q.text, q.params);
+}
+
+/** Totals per month and currency for invoice dates on or after `from` (YYYY-MM-DD). */
+export async function getMonthTotalsSince(
+  kind: AccountingKind | AccountingKindConfig,
+  mode: IncludeMode,
+  from: string,
+): Promise<MonthCountTotals[]> {
+  const cfg = accountingKind(kind);
+  const columns = await getRecordColumns(cfg);
+  const q = buildMonthsSinceQuery(cfg, columns, mode, from);
+  return cfg.query<MonthCountTotals>(q.text, q.params);
+}
+
+/** Totals per category and currency for invoice dates in [from, to); [] without a category column. */
+export async function getCategoryTotals(
+  kind: AccountingKind | AccountingKindConfig,
+  mode: IncludeMode,
+  from: string,
+  to: string,
+): Promise<CategoryTotals[]> {
+  const cfg = accountingKind(kind);
+  const columns = await getRecordColumns(cfg);
+  const q = buildCategoryTotalsQuery(cfg, columns, mode, from, to);
+  return q ? cfg.query<CategoryTotals>(q.text, q.params) : [];
+}
+
+/** Records per status (not voided); same query as the overview's status summary. */
+export async function getStatusCounts(kind: AccountingKind | AccountingKindConfig): Promise<StatusSummary[]> {
+  const cfg = accountingKind(kind);
+  const columns = await getRecordColumns(cfg);
+  const q = buildStatusSummaryQuery(cfg, columns, 'bookable');
+  return cfg.query<StatusSummary>(q.text, q.params);
+}
+
+/**
+ * Records per status among the rows the list shows for `filters`, ignoring the status filter
+ * itself (so each status tab shows how many rows it would list). Same WHERE as the list
+ * (buildRecordFilters): voided rows only when "Show voided" is on.
+ */
+export function buildFilteredStatusCountsQuery(cfg: TableRef, columns: ColumnSet, filters: RecordFilters): SqlQuery {
+  const { where, params } = buildRecordFilters({ ...filters, status: undefined }, [], columns);
+  return {
+    text: `
+    SELECT COALESCE(status, 'unknown') AS status,
+      COUNT(*)::int AS count
+    FROM ${cfg.table}
+    ${where}
+    GROUP BY 1
+    ORDER BY 2 DESC, 1
+    `,
+    params,
+  };
+}
+
+export type StatusCount = { status: string; count: number };
+
+/** Rows per status for the list's filters (status filter ignored). */
+export async function getFilteredStatusCounts(kind: AccountingKind | AccountingKindConfig, filters: RecordFilters): Promise<StatusCount[]> {
+  const cfg = accountingKind(kind);
+  const columns = await getRecordColumns(cfg);
+  const q = buildFilteredStatusCountsQuery(cfg, columns, filters);
+  return cfg.query<StatusCount>(q.text, q.params);
 }

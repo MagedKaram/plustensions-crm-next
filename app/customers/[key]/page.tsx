@@ -1,18 +1,97 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Shell } from '../../components/Shell';
-import { customerKpis, getCustomerDetail, MAX_CUSTOMER_INVOICES, type CustomerDetail } from '@/lib/customers';
+import { UI } from '../../components/NavIcon';
+import { ChartTable, ColumnChart, type Series } from '../../components/charts/Charts';
+import { StatusBadge } from '../../components/invoices/ListPanels';
+import { AmountCard, EmailLink, PhoneLink, driveFolderHref, leadingCurrency, plural } from '../../components/money-in/MoneyIn';
+import {
+  customerKpis,
+  customerMonthlySplit,
+  customerTotals,
+  getCustomerDetail,
+  MAX_CUSTOMER_INVOICES,
+  type CustomerDetail,
+  type CustomerInvoice,
+} from '@/lib/customers';
+import { lastMonthKeys, monthLabel } from '@/lib/dashboard';
 import { publicErrorMessage } from '@/lib/errors';
-import { dateOnly, dateTime, money, moneyByCurrency } from '@/lib/format';
-import { badgeClass, decodeRouteParam, invoiceHref, invoiceStatusBadges } from '@/lib/invoice-detail';
+import { dateTime, money, shortDate, todayIso } from '@/lib/format';
+import { decodeRouteParam, invoiceHref } from '@/lib/invoice-detail';
 import { can } from '@/lib/permissions';
 import { getCurrentUser } from '@/lib/session-server';
 
 export const dynamic = 'force-dynamic';
+export const metadata: Metadata = { title: 'Customer' };
 
 type Params = Promise<{ key: string }>;
 
-function amounts(totals: Array<{ currency: string; amount: number }>) {
-  return totals.length ? moneyByCurrency(totals) : money(0);
+const TRAIL = [{ href: '/customers', label: 'Customers' }];
+
+const SPLIT_SERIES: Series[] = [
+  { key: 'paid', label: 'Paid', color: 'var(--series-1)' },
+  { key: 'open', label: 'Not due yet', color: 'var(--series-2)' },
+  { key: 'overdue', label: 'Overdue', color: 'var(--danger)' },
+];
+
+/** Months shown in the chart: at most the last 12, starting at this customer's first invoice in them. */
+function chartMonths(invoices: CustomerInvoice[], currency: string, today: string) {
+  const keys = lastMonthKeys(today, 12);
+  const split = customerMonthlySplit(invoices, currency, keys);
+  const first = split.findIndex((m) => m.count > 0);
+  const months = first < 0 ? [] : split.slice(first);
+  const withData = months.filter((m) => m.count > 0).length;
+  return { months, withData };
+}
+
+function MonthlyPanel({ invoices, currency, otherCurrencies }: { invoices: CustomerInvoice[]; currency: string; otherCurrencies: string[] }) {
+  const today = todayIso();
+  const year = Number(today.slice(0, 4));
+  const { months, withData } = chartMonths(invoices, currency, today);
+  if (withData < 2) return null;
+  const fmt = (v: number) => money(v, currency);
+  const current = today.slice(0, 7);
+  return (
+    <section className="panel" aria-labelledby="customer-months-title">
+      <div className="panel-head">
+        <div>
+          <h2 id="customer-months-title">Invoiced per month</h2>
+          <p>{currency}, by invoice date. Colour shows where those invoices stand today.</p>
+        </div>
+      </div>
+      <ColumnChart
+        label={`Invoiced per month in ${currency}`}
+        categories={months.map((m) => ({ key: m.monthKey, label: monthLabel(m.monthKey, year), current: m.monthKey === current }))}
+        series={SPLIT_SERIES}
+        values={Object.fromEntries(months.map((m) => [m.monthKey, { paid: m.paid, open: m.open, overdue: m.overdue }]))}
+        format={fmt}
+        caps
+        height={170}
+      />
+      {otherCurrencies.length ? <p className="chart-note">Invoices in {otherCurrencies.join(', ')} are in the list below.</p> : null}
+      <ChartTable>
+        <table>
+          <caption className="visually-hidden">Invoiced per month in {currency}</caption>
+          <thead><tr><th scope="col">Month</th><th scope="col" className="num">Paid</th><th scope="col" className="num">Not due yet</th><th scope="col" className="num">Overdue</th><th scope="col" className="num">Invoices</th></tr></thead>
+          <tbody>
+            {months.map((m) => (
+              <tr key={m.monthKey}>
+                <th scope="row">{monthLabel(m.monthKey, year)}</th>
+                <td className="num money">{fmt(m.paid)}</td>
+                <td className="num money">{fmt(m.open)}</td>
+                <td className="num money">{fmt(m.overdue)}</td>
+                <td className="num">{m.count}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </ChartTable>
+    </section>
+  );
+}
+
+function NotAvailable({ children }: { children: React.ReactNode }) {
+  return <Shell title="Customer" trail={TRAIL}>{children}</Shell>;
 }
 
 export default async function CustomerPage({ params }: { params: Params }) {
@@ -21,12 +100,12 @@ export default async function CustomerPage({ params }: { params: Params }) {
 
   if (!user || !can(user.role, 'customers.view')) {
     return (
-      <Shell title="Customer" crumb="Customers">
+      <NotAvailable>
         <div className="panel error-panel" role="alert">
-          <div className="panel-head"><h2>No access</h2><span className="pill">Permission</span></div>
+          <div className="panel-head"><h2>No access</h2></div>
           <div className="msg">Your role cannot view customers.</div>
         </div>
-      </Shell>
+      </NotAvailable>
     );
   }
 
@@ -40,125 +119,170 @@ export default async function CustomerPage({ params }: { params: Params }) {
 
   if (error || !detail) {
     return (
-      <Shell title="Customer" crumb="Customers" actions={<Link className="btn ghost" href="/customers">All customers</Link>}>
+      <NotAvailable>
         {error ? (
           <div className="panel error-panel" role="alert">
-            <div className="panel-head"><h2>The customer could not be loaded</h2><span className="pill">Database</span></div>
+            <div className="panel-head"><h2>The customer could not be loaded</h2></div>
             <div className="msg">{error}</div>
           </div>
         ) : (
-          <div className="panel">
-            <div className="empty"><strong>Customer not found</strong>No invoice matches “{key}”.</div>
+          <div className="empty">
+            <strong>Customer not found</strong>
+            No invoice matches “{key}”. The customer may have a new code or email address.
+            <div className="btn-row"><Link className="btn ghost small" href="/customers">Search customers</Link></div>
           </div>
         )}
-      </Shell>
+      </NotAvailable>
     );
   }
 
   const { contact, invoices, maxReminders, totalCount, truncated } = detail;
   const kpis = customerKpis(invoices);
+  const totals = customerTotals(invoices);
+  const currency = leadingCurrency(kpis.open.totals, totals.invoiced.totals);
+  const otherCurrencies = [...new Set(totals.invoiced.totals.map((t) => t.currency).filter((c) => c !== currency))];
   const statementHref = `/customers/${encodeURIComponent(key)}/statement`;
   const title = contact.customer_name || contact.customer_code || contact.customer_email || key;
+  const folder = driveFolderHref(contact.customer_folder_id);
 
   return (
     <Shell
       title={title}
-      subtitle="All invoices of this customer, newest first."
-      crumb="Customer"
+      trail={TRAIL}
+      subtitle={
+        <span className="mi-contact">
+          {contact.customer_code ? <span>Code <span className="mono">{contact.customer_code}</span></span> : null}
+          {contact.customer_email ? <EmailLink email={contact.customer_email} /> : <span>No email</span>}
+          {contact.customer_phone ? <PhoneLink phone={contact.customer_phone} /> : <span>No phone</span>}
+        </span>
+      }
       actions={
         <>
-          <Link className="btn ghost" href="/customers">All customers</Link>
+          {folder ? <a className="btn ghost" href={folder} target="_blank" rel="noopener noreferrer">Drive folder</a> : null}
           <Link className="btn" href={statementHref}>Statement</Link>
         </>
       }
     >
-      <section className="kpis">
-        <div className="kpi is-warn">
-          <div className="kpi-label">Open</div>
-          <div className="kpi-value">{kpis.open.count}</div>
-          <div className="kpi-hint">{amounts(kpis.open.totals)}</div>
-        </div>
-        <div className="kpi is-warn">
-          <div className="kpi-label">Overdue</div>
-          <div className="kpi-value">{kpis.overdue.count}</div>
-          <div className="kpi-hint">{amounts(kpis.overdue.totals)}</div>
-        </div>
-        <div className="kpi is-success">
-          <div className="kpi-label">Paid this year</div>
-          <div className="kpi-value">{kpis.paidThisYear.count}</div>
-          <div className="kpi-hint">{amounts(kpis.paidThisYear.totals)}</div>
-        </div>
-        <div className="kpi is-primary">
-          <div className="kpi-label">Invoices</div>
-          <div className="kpi-value">{totalCount}</div>
-          <div className="kpi-hint">All statuses</div>
-        </div>
+      <section className="kpis" aria-label="Customer totals">
+        <AmountCard
+          label="Invoiced"
+          icon={UI.trend}
+          amounts={totals.invoiced.totals}
+          currency={currency}
+          hint={truncated ? `${plural(totals.invoiced.count, 'invoice')} listed of ${totalCount}` : plural(totals.invoiced.count, 'invoice')}
+        />
+        <AmountCard
+          label="Paid"
+          icon={UI.check}
+          tone="success"
+          amounts={totals.paid.totals}
+          currency={currency}
+          hint={
+            <>
+              {truncated ? `${plural(totals.paid.count, 'invoice')}, listed ones only` : plural(totals.paid.count, 'invoice')}
+              {kpis.paidThisYear.count ? (
+                <>
+                  <span className="sub">{kpis.paidThisYear.count} paid this year</span>
+                  {kpis.paidThisYear.totals.filter((t) => t.amount).map((t) => (
+                    <span key={t.currency} className="sub">{money(t.amount, t.currency)} this year</span>
+                  ))}
+                </>
+              ) : (
+                <span className="sub">Nothing paid this year</span>
+              )}
+            </>
+          }
+        />
+        <AmountCard
+          label="Open"
+          icon={UI.coins}
+          tone="primary"
+          amounts={kpis.open.totals}
+          currency={currency}
+          hint={kpis.open.count ? plural(kpis.open.count, 'invoice') : 'Nothing left to pay'}
+        />
+        <AmountCard
+          label="Overdue"
+          icon={UI.alert}
+          tone={kpis.overdue.count ? 'danger' : undefined}
+          amounts={kpis.overdue.totals}
+          currency={currency}
+          hint={kpis.overdue.count ? `${plural(kpis.overdue.count, 'invoice')} past the due date` : 'Nothing is late'}
+        />
       </section>
 
-      <section className="panel">
-        <div className="panel-head"><h2>Contact</h2><span className="pill">Latest details</span></div>
-        <div className="table-wrap">
-          <table>
-            <tbody>
-              <tr><th scope="row">Name</th><td>{contact.customer_name || '—'}</td></tr>
-              <tr><th scope="row">Customer code</th><td>{contact.customer_code || '—'}</td></tr>
-              <tr>
-                <th scope="row">Email</th>
-                <td>{contact.customer_email ? <a href={`mailto:${contact.customer_email}`}>{contact.customer_email}</a> : 'No email'}</td>
-              </tr>
-              <tr><th scope="row">Phone</th><td>{contact.customer_phone || '—'}</td></tr>
-              <tr>
-                <th scope="row">Drive folder</th>
-                <td>
-                  {contact.customer_folder_id ? (
-                    <a href={`https://drive.google.com/drive/folders/${encodeURIComponent(contact.customer_folder_id)}`} target="_blank" rel="noopener noreferrer">Open folder</a>
-                  ) : '—'}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <MonthlyPanel invoices={invoices} currency={currency} otherCurrencies={otherCurrencies} />
 
-      <section className="panel">
-        <div className="panel-head"><h2>Invoices</h2><span className="pill">{truncated ? `${invoices.length} of ${totalCount}` : invoices.length}</span></div>
+      <section className="panel flush" aria-labelledby="customer-invoices-title">
+        <div className="panel-head mi-list-head">
+          <div>
+            <h2 id="customer-invoices-title">Invoices</h2>
+            <p>{truncated ? `${invoices.length} of ${totalCount}, newest first` : `${plural(invoices.length, 'invoice')}, newest first`}</p>
+          </div>
+          <Link className="btn quiet small" href={statementHref}>Statement of open items</Link>
+        </div>
         {truncated ? (
-          <p className="msg" role="status">
-            Showing the newest {MAX_CUSTOMER_INVOICES} invoices plus every older invoice that is still open or was paid this year
-            ({invoices.length} of {totalCount}). The totals above cover all open invoices and all invoices paid this year.
+          <p className="alert info mi-inset" role="status">
+            Showing the newest {MAX_CUSTOMER_INVOICES} invoices, plus every older invoice that is still open or was paid this year.
+            The open, overdue and paid this year totals above cover all of them. Invoiced and paid count only the listed invoices.
           </p>
         ) : null}
-        <div className="table-wrap cards">
+        <div className="table-wrap cards mi-flush-table">
           <table>
+            <caption className="visually-hidden">Invoices of {title}</caption>
             <thead>
               <tr>
                 <th scope="col">Invoice</th>
-                <th scope="col">Date</th>
                 <th scope="col">Due</th>
+                <th scope="col" className="num">Amount</th>
                 <th scope="col">Status</th>
-                <th scope="col" className="num">Total</th>
-                <th scope="col">Paid on</th>
+                <th scope="col" className="mi-hide-phone">Reminders</th>
               </tr>
             </thead>
             <tbody>
-              {invoices.map((invoice) => (
-                <tr key={invoice.invoice_number}>
-                  <th scope="row" data-label="Invoice">
-                    <Link className="main-cell mono" href={invoiceHref(invoice.invoice_number)}>#{invoice.invoice_number}</Link>
-                  </th>
-                  <td data-label="Date">{dateOnly(invoice.invoice_day)}</td>
-                  <td data-label="Due">{dateOnly(invoice.effective_due_date)}</td>
-                  <td data-label="Status">
-                    <span className="actions">
-                      {invoiceStatusBadges(invoice, maxReminders).map((badge) => (
-                        <span key={badge.label} className={badgeClass(badge.tone)}>{badge.label}</span>
-                      ))}
-                    </span>
-                  </td>
-                  <td data-label="Total" className="money num">{money(invoice.total, invoice.currency)}</td>
-                  <td data-label="Paid on">{invoice.paid_at ? dateTime(invoice.paid_at) : '—'}</td>
-                </tr>
-              ))}
+              {invoices.map((invoice) => {
+                const status = String(invoice.status ?? '').toLowerCase();
+                const late = Number(invoice.days_overdue || 0);
+                const needsCall = status === 'pending' && !invoice.no_email && Number(invoice.reminder_count || 0) >= maxReminders;
+                return (
+                  <tr key={invoice.invoice_number}>
+                    <th scope="row" data-label="Invoice">
+                      <Link className="main-cell mono" href={invoiceHref(invoice.invoice_number)}>#{invoice.invoice_number}</Link>
+                      <span className="sub nowrap">{invoice.invoice_day ? shortDate(invoice.invoice_day) : 'No date'}</span>
+                    </th>
+                    <td data-label="Due" className="nowrap">
+                      {status === 'paid' ? (
+                        <>
+                          <span className="muted">{invoice.effective_due_date ? shortDate(invoice.effective_due_date) : '—'}</span>
+                          {invoice.paid_at ? <span className="sub" title={dateTime(invoice.paid_at)}>Paid {shortDate(invoice.paid_at, 'time')}</span> : null}
+                        </>
+                      ) : (
+                        <>
+                          <span className={invoice.is_overdue ? 'is-late' : undefined}>{invoice.effective_due_date ? shortDate(invoice.effective_due_date) : '—'}</span>
+                          {invoice.is_overdue ? <span className="sub is-late">{plural(late, 'day')} late</span> : null}
+                          {invoice.paid_at ? <span className="sub" title={dateTime(invoice.paid_at)}>Paid {shortDate(invoice.paid_at, 'time')}</span> : null}
+                        </>
+                      )}
+                    </td>
+                    <td data-label="Amount" className="money num">{money(invoice.total, invoice.currency)}</td>
+                    <td data-label="Status">
+                      <span className="mi-badges">
+                        <StatusBadge status={invoice.status} overdue={Boolean(invoice.is_overdue)} />
+                        {status === 'sending' && invoice.sending_stuck ? <span className="badge danger">Stuck</span> : null}
+                        {invoice.no_email ? <span className="badge other">No email</span> : null}
+                        {invoice.accountant_handoff_at ? (
+                          <span className="badge other">Handed to accountant</span>
+                        ) : needsCall ? (
+                          <Link className="badge danger" href="/accountant">Needs a call</Link>
+                        ) : null}
+                      </span>
+                    </td>
+                    <td data-label="Reminders" className="mi-hide-phone">
+                      {invoice.no_email ? <span className="muted">None, no email</span> : <span className="nowrap">{Number(invoice.reminder_count || 0)} of {maxReminders} sent</span>}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

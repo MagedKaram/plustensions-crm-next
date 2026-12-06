@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect } from 'react';
+import { EntryCard } from './components/admin/EntryCard';
 
 export default function Error({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   useEffect(() => {
@@ -9,21 +10,16 @@ export default function Error({ error, reset }: { error: Error & { digest?: stri
   }, [error]);
 
   return (
-    <main className="login-page" id="main">
-      <section className="login-card center-card">
-        <div className="login-brand">
-          <span className="brand-mark small" aria-hidden="true">+t</span> Plus Tensions
-        </div>
-        <h1>Something went wrong</h1>
-        <p className="login-copy">
-          This page hit an unexpected error. You can try again, or go back to the dashboard.
-          {error.digest ? <span className="sub">Reference: {error.digest}</span> : null}
-        </p>
-        <div className="btn-row">
-          <button className="btn" type="button" onClick={() => reset()}>Try again</button>
-          <Link className="btn ghost" href="/">Go to dashboard</Link>
-        </div>
-      </section>
-    </main>
+    <EntryCard center>
+      <h1>Something went wrong</h1>
+      <p className="login-copy">
+        This page could not be shown because of an unexpected error. Try again, or go back to the start page.
+        {error.digest ? <span className="sub">Reference for support: <span className="mono">{error.digest}</span></span> : null}
+      </p>
+      <div className="btn-row">
+        <button className="btn" type="button" onClick={() => reset()}>Try again</button>
+        <Link className="btn ghost" href="/">Go to the start page</Link>
+      </div>
+    </EntryCard>
   );
 }

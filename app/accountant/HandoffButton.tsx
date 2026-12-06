@@ -7,14 +7,14 @@ export function HandoffButton({ invoiceNumber, handedOver }: { invoiceNumber: st
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const label = handedOver
-    ? `Undo accountant hand-off for invoice ${invoiceNumber}`
-    : `Mark invoice ${invoiceNumber} as sent to the accountant`;
+    ? `Undo hand-over for invoice ${invoiceNumber}`
+    : `Mark sent to accountant: invoice ${invoiceNumber}`;
 
   return (
-    <div>
+    <div className="mi-handoff">
       <button
         type="button"
-        className={`btn small ${handedOver ? 'ghost' : ''}`}
+        className={`btn small ${handedOver ? 'quiet' : 'ghost'}`}
         disabled={pending}
         aria-label={label}
         aria-busy={pending}
@@ -30,9 +30,9 @@ export function HandoffButton({ invoiceNumber, handedOver }: { invoiceNumber: st
           });
         }}
       >
-        {pending ? 'Saving…' : handedOver ? 'Undo' : 'Mark sent to accountant'}
+        {pending ? 'Saving…' : handedOver ? 'Undo hand-over' : 'Mark sent to accountant'}
       </button>
-      {error ? <span className="sub" role="alert">{error}</span> : null}
+      {error ? <span className="sub is-late" role="alert">{error}</span> : null}
     </div>
   );
 }

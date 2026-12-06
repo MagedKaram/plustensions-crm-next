@@ -8,7 +8,8 @@ const FOCUSABLE =
 /**
  * Modal dialog in the existing confirm-modal style. Mount it only while it is open:
  * on open it focuses the first field (or button), Esc and a click on the backdrop close it
- * (not while `busy`), Tab stays inside, and on close focus returns to the element that opened it.
+ * (not while `busy`), Tab stays inside, and on close focus returns to the element that opened it
+ * (or to <main> when that element is gone).
  */
 export function Dialog({
   title,
@@ -28,7 +29,14 @@ export function Dialog({
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     ref.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
     return () => {
-      if (trigger && document.contains(trigger)) trigger.focus();
+      if (trigger && document.contains(trigger)) {
+        trigger.focus();
+        return;
+      }
+      // The trigger left the page with the dialog (for example the row of a deleted record):
+      // put focus on the main region instead of letting it fall to <body>.
+      const active = document.activeElement;
+      if (!active || active === document.body) document.getElementById('main')?.focus({ preventScroll: true });
     };
   }, []);
 
