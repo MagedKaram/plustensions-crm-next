@@ -26,7 +26,8 @@ export function Legend({ series, line = false }: { series: Series[]; line?: bool
   );
 }
 
-export type ColumnCategory = { key: string; label: string; current?: boolean };
+/** axisLabel: text under the column (default label; '' leaves it blank when many columns would crowd the axis). */
+export type ColumnCategory = { key: string; label: string; current?: boolean; axisLabel?: string };
 
 /**
  * Columns, stacked (default) or grouped side by side. values[category][series] = number.
@@ -109,7 +110,7 @@ export function ColumnChart({
           })}
         </div>
         <div className="cols-x" aria-hidden="true">
-          {categories.map((c) => <span key={c.key} className={c.current ? 'is-current' : undefined}>{c.label}</span>)}
+          {categories.map((c) => <span key={c.key} className={c.current ? 'is-current' : undefined}>{c.axisLabel ?? c.label}</span>)}
         </div>
       </div>
     </figure>
@@ -184,7 +185,7 @@ export function SegmentedBar({ parts, label, thin = false, legend = true }: { pa
   );
 }
 
-/** Progress of value toward max. tone: copper (default), good (green) or bad (red). */
+/** Progress of value toward max. tone: accent (default), good (green) or bad (red). */
 export function Meter({ value, max, tone, label, left, right }: { value: number; max: number; tone?: 'good' | 'bad'; label: string; left?: ReactNode; right?: ReactNode }) {
   const share = pct(value, max);
   return (
@@ -215,7 +216,7 @@ export function Sparkline({ values }: { values: number[] }) {
       <span
         style={{
           position: 'absolute', left: `${lx}%`, top: `${(ly / 36) * 100}%`, width: 9, height: 9, borderRadius: '50%',
-          transform: 'translate(-50%, -50%)', background: 'var(--copper)', boxShadow: '0 0 0 2px var(--surface)',
+          transform: 'translate(-50%, -50%)', background: 'var(--accent)', boxShadow: '0 0 0 2px var(--surface)',
         }}
         className="spark-end"
       />

@@ -15,6 +15,7 @@ export const PERMISSIONS = [
   'invoices.resolve_sending', // fix a customer invoice stuck in the 'sending' outbox state
   'invoices.export',
   'customers.view',
+  'sales.view', // sales analysis: what customers buy, who is due to reorder, products
   'accountant.view',
   'accountant.handoff',
   'accounting.view',
@@ -38,6 +39,7 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     'invoices.act',
     'invoices.export',
     'customers.view',
+    'sales.view',
     'accountant.view',
     'accountant.handoff',
   ],
@@ -45,6 +47,7 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     'invoices.view',
     'invoices.export',
     'customers.view',
+    'sales.view',
     'accountant.view',
     'accountant.handoff',
     'accounting.view',
@@ -89,6 +92,7 @@ const PAGE_RULES: Array<[prefix: string, permission: Permission]> = [
   ['/bank', 'accounting.view'],
   ['/accountant', 'accountant.view'],
   ['/customers', 'customers.view'],
+  ['/sales', 'sales.view'],
   ['/invoices', 'invoices.view'],
 ];
 
@@ -117,6 +121,7 @@ export function apiPermission(method: string, pathname: string): Permission | nu
     return read ? 'invoices.view' : 'invoices.resolve_sending';
   }
   if (matchesPrefix(pathname, '/api/customers')) return 'customers.view';
+  if (matchesPrefix(pathname, '/api/sales')) return 'sales.view';
   if (matchesPrefix(pathname, '/api/accountant')) return 'accountant.view';
   if (matchesPrefix(pathname, '/api/tax/upload')) return 'accounting.upload';
   if (matchesPrefix(pathname, '/api/tax') || matchesPrefix(pathname, '/api/bank')) return 'accounting.export';

@@ -63,7 +63,7 @@ function paymentStatus(invoice: InvoiceListRow) {
   }
   if (isPaid) return <span className="muted">{invoice.payment_method ? 'Paid' : 'Paid upfront'}</span>;
   if (String(invoice.status || '').toLowerCase() === 'sending') return <span className="muted">Being sent</span>;
-  return <span className="badge failed">Missing link</span>;
+  return <span className="badge warn">Missing link</span>;
 }
 
 function paidLine(invoice: InvoiceListRow) {

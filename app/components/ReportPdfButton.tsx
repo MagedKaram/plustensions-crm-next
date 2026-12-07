@@ -94,13 +94,13 @@ export function ReportPdfButton({
       const pageWidth = doc.internal.pageSize.getWidth();
       const pageHeight = doc.internal.pageSize.getHeight();
 
-      // Copper accent of the CRM (#8f5233).
-      const brandColor: [number, number, number] = [143, 82, 51];
+      // Aubergine accent of the CRM (--accent #6a3d82); neutrals and amber match app/globals.css.
+      const brandColor: [number, number, number] = [106, 61, 130];
       const darkText: [number, number, number] = [35, 35, 35];
       const mutedText: [number, number, number] = [110, 110, 110];
-      const warnText: [number, number, number] = [180, 83, 9];
-      const lightFill: [number, number, number] = [248, 246, 243];
-      const borderColor: [number, number, number] = [227, 221, 214];
+      const warnText: [number, number, number] = [143, 90, 0];
+      const lightFill: [number, number, number] = [246, 245, 248];
+      const borderColor: [number, number, number] = [228, 226, 233];
 
       const tableStyles = {
         theme: 'grid' as const,
