@@ -63,7 +63,7 @@ describe('Sales in the navigation', () => {
   it('the phone bottom bar keeps its four items for admin and accountant', () => {
     expect(bottomItems(navFor('admin')).map((i) => i.href)).toEqual(['/', '/customers', '/accountant', '/reports/pnl']);
     expect(bottomItems(navFor('accountant')).map((i) => i.href)).toEqual(['/', '/customers', '/accountant', '/reports/pnl']);
-    // An operator cannot open P&L; the free fourth place goes to Sales.
-    expect(bottomItems(navFor('operator')).map((i) => i.href)).toEqual(['/', '/customers', '/accountant', '/sales']);
+    // An operator cannot open P&L; the free fourth place goes to the first other item, the Today list.
+    expect(bottomItems(navFor('operator')).map((i) => i.href)).toEqual(['/', '/customers', '/accountant', '/today']);
   });
 });

@@ -43,7 +43,7 @@ export function BottomBar({ role, counts = {} }: { role: Role; counts?: NavCount
           <Link key={item.href} href={item.href} aria-current={active ? 'page' : undefined}>
             <NavIcon name={item.icon} />
             <span>{item.short || item.label}</span>
-            {count ? <span className="nav-count" aria-hidden="true">{count > 99 ? '99+' : count}</span> : null}
+            {count ? <span className={item.countTone ? `nav-count ${item.countTone}` : 'nav-count'} aria-hidden="true">{count > 99 ? '99+' : count}</span> : null}
           </Link>
         );
       })}

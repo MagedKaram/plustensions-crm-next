@@ -1,0 +1,101 @@
+/* Styles for the Today list (/today), its panel on /sales and the "Calls" section of a customer page.
+   Uses the tokens and components in app/globals.css; every selector starts with a .td- class. Red only for
+   money overdue (.is-money, .td-money-text) and for errors. */
+
+/* ---- Task cards (every width) ----------------------------------------------------------------- */
+.td-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.td-task { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); padding: 14px 16px; min-width: 0; }
+.td-item.is-hidden .td-task { background: var(--surface-2); }
+.td-task-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.td-who { min-width: 0; overflow-wrap: anywhere; }
+.td-name { font-size: 15.5px; font-weight: 600; color: var(--ink); letter-spacing: -.01em; line-height: 1.3; }
+.td-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; font-size: 13px; color: var(--muted); }
+.td-risk { flex: none; text-align: right; }
+.td-risk .money { font-size: 16px; color: var(--ink); }
+.td-risk .sub { white-space: nowrap; }
+
+.td-reasons { margin: 10px 0 0; padding-left: 18px; color: var(--ink-2); }
+.td-reasons li + li { margin-top: 2px; }
+.td-reasons li.is-money, .td-money-text { color: var(--danger-ink); font-weight: 600; }
+.td-facts, .td-last, .td-back { margin-top: 6px; font-size: 13px; color: var(--muted); }
+.td-back { color: var(--accent-ink); font-weight: 500; }
+/* Red means overdue money only: on Today cards a lapsed salon gets the amber "due" look, not sales.css red. */
+.td-task .badge.sl-status.is-lapsed { background: var(--warn-soft); color: var(--warn-ink); box-shadow: none; }
+/* Focus moved here by script (tabindex -1) after a log or an undo: visible for keyboard users. */
+.td-tasks:focus, .td-task:focus, .td-logged:focus, .td-customer-form:focus { outline: none; }
+.td-task:focus-visible, .td-logged:focus-visible, .td-customer-form:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.td-unchecked { font-style: italic; }
+.td-empty-link { display: inline-block; margin-top: 6px; }
+.td-form-label { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.td-note-text { display: block; color: var(--ink-2); font-style: italic; overflow-wrap: anywhere; }
+
+/* ---- Suggested order (a disclosure) ----------------------------------------------------------- */
+.td-suggest { margin-top: 10px; }
+.td-suggest > summary {
+  cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; min-height: 28px;
+  color: var(--accent); font-size: 13px; font-weight: 600;
+}
+.td-suggest > summary::-webkit-details-marker { display: none; }
+.td-suggest > summary::before {
+  content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg); transition: transform .12s ease;
+}
+.td-suggest[open] > summary::before { transform: rotate(45deg); }
+.td-suggest > summary:hover { color: var(--accent-ink); }
+.td-suggest-groups {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px 24px;
+  margin-top: 8px; padding: 12px 14px; background: var(--surface-2); border-radius: var(--radius-sm);
+}
+.td-suggest h4 { font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 0 0 6px; }
+.td-suggest ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.td-suggest li { overflow-wrap: anywhere; }
+
+/* ---- Outcome buttons, snooze and note --------------------------------------------------------- */
+.td-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-2); }
+.td-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.td-snooze { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.td-snooze input { width: auto; min-width: 160px; }
+.td-field label { font-size: 12.5px; margin-bottom: 4px; }
+.td-field label .muted { font-weight: 400; }
+.td-field input { height: 34px; }
+.td-note { max-width: 520px; }
+.td-disabled { margin: 0; }
+.td-error { color: var(--danger-ink); font-size: 13px; font-weight: 500; margin: 0; }
+
+/* A logged salon keeps its place for a while: "Logged: Talked. Back on the list on 15 Dec. Undo". */
+.td-logged {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px;
+  border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--ink-2); font-size: 13.5px;
+}
+.td-logged-text { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.td-logged .td-error { flex-basis: 100%; }
+.td-more { margin: 12px 0 0; }
+
+/* ---- Customer page: the call log -------------------------------------------------------------- */
+.td-log { list-style: none; margin: 0; padding: 0; }
+.td-log li { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line-2); }
+.td-log li:first-child { padding-top: 0; }
+.td-log li:last-child { border-bottom: 0; }
+.td-log-main { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.td-log-side { flex: none; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 13px; }
+.badge.td-outcome { background: var(--accent-soft); color: var(--accent-ink); }
+.td-customer-form { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.td-customer-form .td-actions { margin-top: 0; }
+
+/* ---- Phones ----------------------------------------------------------------------------------- */
+@media (max-width: 639.98px) {
+  .panel.td-panel { padding: 14px 10px; }
+  .td-panel > .panel-head { padding: 0 4px; }
+  .td-task { padding: 12px; }
+  .td-buttons .btn { flex: 1 1 calc(50% - 6px); }
+  .td-snooze .td-field { flex: 1 1 100%; }
+  .td-snooze input { width: 100%; }
+  .td-snooze .btn { flex: 1 1 0; }
+  .td-note { max-width: none; }
+  .td-log-side { white-space: normal; }
+
+  /* The /sales call panel as compact cards: name + amount at risk on top, the reason under them. */
+  .table-wrap.cards.td-call-list .c-rev { grid-column: 2; grid-row: 1; text-align: right; }
+  .table-wrap.cards.td-call-list .c-rev::before { display: none; }
+  .table-wrap.cards.td-call-list .c-why { grid-column: 1 / -1; }
+}

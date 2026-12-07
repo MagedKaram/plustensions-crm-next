@@ -4,8 +4,8 @@
 
 import { can, pagePermission, type Role } from './permissions';
 
-export type NavIcon = 'invoice' | 'users' | 'phone' | 'trend' | 'box' | 'receipt' | 'chart' | 'lock' | 'shield' | 'upload' | 'home';
-export type NavCountKey = 'overdue' | 'needsCall';
+export type NavIcon = 'today' | 'invoice' | 'users' | 'phone' | 'trend' | 'box' | 'receipt' | 'chart' | 'lock' | 'shield' | 'upload' | 'home';
+export type NavCountKey = 'overdue' | 'needsCall' | 'today';
 
 export type NavTab = { href: string; label: string; match: (path: string) => boolean };
 
@@ -17,6 +17,8 @@ export type NavItem = {
   icon: NavIcon;
   match: (path: string) => boolean;
   count?: NavCountKey;
+  /** 'neutral': a grey badge (a to-do count, not something wrong). Default: the red badge. */
+  countTone?: 'neutral';
   /** Pages shown as tabs under the title while you are in this area. */
   tabs?: NavTab[];
   /** Shown in the phone bottom bar (max 4 items, in this order). */
@@ -51,6 +53,9 @@ export const NAV: NavSection[] = [
   {
     title: 'Money in',
     items: [
+      // The daily call list (salons to call and why). Not marked for the phone bottom bar: that keeps its
+      // four items for admin and accountant; an operator (no P&L) gets Today as the fourth.
+      { href: '/today', label: 'Today', icon: 'today', match: at('/today'), count: 'today', countTone: 'neutral' },
       { href: '/', label: 'Invoices', icon: 'invoice', match: (p) => p === '/' || at('/invoices')(p), count: 'overdue', bottom: true },
       { href: '/customers', label: 'Customers', icon: 'users', match: at('/customers'), bottom: true },
       { href: '/accountant', label: 'Needs a call', short: 'Calls', icon: 'phone', match: at('/accountant'), count: 'needsCall', bottom: true },
