@@ -2,7 +2,7 @@
 // middleware, server components, server actions and route handlers can all use it.
 //
 // admin      everything, including deletes, stuck-outbox fixes and user management
-// operator   customer invoices day to day: resend, snooze, mark paid, accountant hand-off
+// operator   customer invoices day to day: resend, snooze, mark paid, accountant hand-off, call log
 // accountant goods/expenses, reports, P&L, exports, period locks; reads customer invoices
 
 export const ROLES = ['admin', 'operator', 'accountant'] as const;
@@ -16,6 +16,7 @@ export const PERMISSIONS = [
   'invoices.export',
   'customers.view',
   'sales.view', // sales analysis: what customers buy, who is due to reorder, products
+  'sales.contact', // log / undo a call on the Today list (customer_contacts)
   'accountant.view',
   'accountant.handoff',
   'accounting.view',
@@ -40,6 +41,7 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     'invoices.export',
     'customers.view',
     'sales.view',
+    'sales.contact',
     'accountant.view',
     'accountant.handoff',
   ],
@@ -48,6 +50,7 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     'invoices.export',
     'customers.view',
     'sales.view',
+    'sales.contact',
     'accountant.view',
     'accountant.handoff',
     'accounting.view',
@@ -93,6 +96,7 @@ const PAGE_RULES: Array<[prefix: string, permission: Permission]> = [
   ['/accountant', 'accountant.view'],
   ['/customers', 'customers.view'],
   ['/sales', 'sales.view'],
+  ['/today', 'sales.view'],
   ['/invoices', 'invoices.view'],
 ];
 

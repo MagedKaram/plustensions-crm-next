@@ -17,17 +17,17 @@ export type SidebarUser = {
   builtIn: boolean;
 };
 
-function Count({ value, label }: { value?: number; label: string }) {
+function Count({ value, label, tone }: { value?: number; label: string; tone?: 'neutral' }) {
   if (!value) return null;
   return (
-    <span className="nav-count">
+    <span className={tone ? `nav-count ${tone}` : 'nav-count'}>
       <span aria-hidden="true">{value > 99 ? '99+' : value}</span>
       <span className="visually-hidden">, {value} {label}</span>
     </span>
   );
 }
 
-const COUNT_LABELS: Record<NavCountKey, string> = { overdue: 'overdue', needsCall: 'need a call' };
+const COUNT_LABELS: Record<NavCountKey, string> = { overdue: 'overdue', needsCall: 'need a call', today: 'to call today' };
 
 export function Sidebar({ user, counts = {} }: { user: SidebarUser; counts?: NavCounts }) {
   const pathname = usePathname() || '/';
@@ -137,7 +137,7 @@ export function Sidebar({ user, counts = {} }: { user: SidebarUser; counts?: Nav
                       >
                         <NavIcon name={item.icon} />
                         <span className="nav-label">{item.label}</span>
-                        {item.count ? <Count value={counts[item.count]} label={COUNT_LABELS[item.count]} /> : null}
+                        {item.count ? <Count value={counts[item.count]} label={COUNT_LABELS[item.count]} tone={item.countTone} /> : null}
                       </Link>
                     </li>
                   );

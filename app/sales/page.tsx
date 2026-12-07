@@ -24,6 +24,8 @@ import { can } from '@/lib/permissions';
 import { getSalesOverview, isSalesSchemaMissing, type SalesOverview } from '@/lib/sales';
 import { DEFAULT_SALES_PERIOD, SALES_PERIOD_LABELS, parseSalesPeriod, type SalesPeriod } from '@/lib/sales-logic';
 import { getCurrentUser } from '@/lib/session-server';
+import { getTodayTasks, type TodayData } from '@/lib/today';
+import { isMoneyReason, reasonText, todayEmptyText, todaySummary, wholeEuros } from '@/lib/today-logic';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = { title: 'Sales' };
@@ -92,6 +94,68 @@ function FamiliesPanel({ data, period }: { data: SalesOverview; period: SalesPer
   );
 }
 
+/** Salons shown in the "Call these salons" panel (the full list is on /today). */
+const CALL_PANEL_SHOWN = 8;
+
+/** "Call these salons", ranked like the Today list: most money at risk first. */
+function TodayCallPanel({ today }: { today: TodayData }) {
+  const rows = today.tasks.slice(0, CALL_PANEL_SHOWN);
+  return (
+    <section className="panel flush" aria-labelledby="sales-call-title">
+      <div className="panel-head mi-list-head">
+        <div>
+          <h2 id="sales-call-title">Call these salons</h2>
+          {/* With nobody to call the box below says so: no second "Nobody to call" here. */}
+          <p>{today.tasks.length ? todaySummary(today.tasks.length, today.totalScore) : 'Ranked like the Today list: most money at risk first.'}</p>
+        </div>
+        <Link className="btn quiet small" href="/today">Open today&apos;s list</Link>
+      </div>
+      {rows.length ? (
+        <div className="table-wrap cards mi-flush-table sl-call-list td-call-list">
+          <table>
+            <caption className="visually-hidden">Salons to call, most money at risk first</caption>
+            <thead>
+              <tr>
+                <th scope="col">Customer</th>
+                <th scope="col">Why</th>
+                <th scope="col" className="num">At risk</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((t) => (
+                <tr key={t.key}>
+                  <th scope="row" data-label="Customer" className="cell-clip c-cust">
+                    {t.href ? <Link className="main-cell" href={t.href}>{t.name}</Link> : <span className="main-cell">{t.name}</span>}
+                    {t.code ? <span className="sub mono">{t.code}</span> : null}
+                  </th>
+                  <td data-label="Why" className="c-why">
+                    {t.reasons[0] ? (
+                      <span className={isMoneyReason(t.reasons[0]) ? 'td-money-text' : undefined}>{reasonText(t.reasons[0], today.today)}</span>
+                    ) : null}
+                    {t.reasons.length > 1 ? <span className="sub">and {plural(t.reasons.length - 1, 'more reason')}</span> : null}
+                  </td>
+                  <td data-label="At risk" className="num money c-rev">{wholeEuros(t.score)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="empty mi-inset">
+          <strong>Nobody to call</strong>
+          {todayEmptyText(today.hiddenCount)}
+        </div>
+      )}
+      {today.tasks.length > rows.length ? (
+        <p className="result-meta mi-inset">
+          <Link href="/today">See all {today.tasks.length} on today&apos;s list</Link>
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** The old ranking (time to reorder first, biggest customers first), only when the Today list could not load. */
 function CallPanel({ data, period }: { data: SalesOverview; period: SalesPeriod }) {
   const rows = data.toCall;
   const waiting = data.statusCounts.due + data.statusCounts.lapsed;
@@ -181,6 +245,17 @@ function ReviewPanel({ data, period }: { data: SalesOverview; period: SalesPerio
   );
 }
 
+/** The Today list for the call panel, or null (any error is logged; the panel then uses the old ranking). */
+async function loadTodayTasks(today: string): Promise<TodayData | null> {
+  try {
+    const data = await getTodayTasks(today);
+    return data.salesAvailable ? data : null;
+  } catch (caught) {
+    publicErrorMessage(caught, 'Could not rank the calls', 'page /sales today list');
+    return null;
+  }
+}
+
 export default async function SalesPage({ searchParams }: { searchParams: SearchParams }) {
   const params = await searchParams;
   const period = parseSalesPeriod(params.period);
@@ -201,12 +276,15 @@ export default async function SalesPage({ searchParams }: { searchParams: Search
   let data: SalesOverview | null = null;
   let missing = false;
   let error: string | null = null;
+  // The call panel is ranked like the Today list; if that fails the panel falls back to the old ranking.
+  const todayTasks = loadTodayTasks(today);
   try {
     data = await getSalesOverview(period, today);
   } catch (caught) {
     if (isSalesSchemaMissing(caught)) missing = true;
     else error = publicErrorMessage(caught, 'Could not load data from the database', 'page /sales');
   }
+  const todayData = await todayTasks;
 
   const empty = missing || (data !== null && data.customerCount === 0);
   const all = period === 'all';
@@ -280,7 +358,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Search
           </div>
 
           <div className="grid-3-2">
-            <CallPanel data={data} period={period} />
+            {todayData ? <TodayCallPanel today={todayData} /> : <CallPanel data={data} period={period} />}
             <ReviewPanel data={data} period={period} />
           </div>
         </>

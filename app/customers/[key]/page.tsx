@@ -21,7 +21,11 @@ import { decodeRouteParam, invoiceHref } from '@/lib/invoice-detail';
 import { can } from '@/lib/permissions';
 import { getSalesCustomerProducts, isSalesSchemaMissing, type SalesCustomerProducts } from '@/lib/sales';
 import { getCurrentUser } from '@/lib/session-server';
+import { getCustomerContacts, type CustomerContacts, type SalesCustomerMatch } from '@/lib/today';
+import { CONTACTS_MISSING_TEXT } from '@/lib/today-logic';
 import { WhatTheyBuy } from '../../components/sales/WhatTheyBuy';
+import { CustomerCallForm } from '../../components/today/CallButtons';
+import { CallLog } from '../../components/today/TodayParts';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = { title: 'Customer' };
@@ -107,6 +111,89 @@ async function loadSales(key: string, allowed: boolean): Promise<SalesCustomerPr
   }
 }
 
+/**
+ * The call log of this customer (customer_contacts), or null. Like loadSales it never breaks the page: no
+ * permission or any error leaves the section out; a missing table (migration 004) gives contactsAvailable false.
+ */
+async function loadCalls(key: string, allowed: boolean): Promise<CustomerContacts | null> {
+  if (!allowed) return null;
+  try {
+    return await getCustomerContacts(key, todayIso());
+  } catch (caught) {
+    publicErrorMessage(caught, 'Could not load calls', 'page /customers/[key] calls');
+    return null;
+  }
+}
+
+/** 'Salon Name (C2)': which sales customer a call belongs to, when the page covers more than one. */
+function matchLabel(match: Pick<SalesCustomerMatch, 'name' | 'code' | 'key'>, fallback: string): string {
+  const who = match.name || fallback;
+  const code = match.code ?? (match.key !== who ? match.key : null);
+  return code && code !== who ? `${who} (${code})` : who;
+}
+
+/**
+ * "Calls": the logged calls of this customer and the same outcome buttons as the Today list. When the page
+ * key matches several sales customers, the buttons say which one they log for; when none of them is the
+ * clear match there is one set of buttons per sales customer, so the operator picks.
+ */
+function CallsPanel({ calls, name, canLog }: { calls: CustomerContacts; name: string; canLog: boolean }) {
+  const today = todayIso();
+  const several = calls.matches.length > 1;
+  const byKey = new Map(calls.matches.map((m) => [m.key, m]));
+  const chosen = calls.customerKey
+    ? (byKey.get(calls.customerKey) ?? { key: calls.customerKey, name: calls.customerName, code: null })
+    : null;
+  // Only a sales customer (a counted sales invoice) can get calls logged against it.
+  const targets: SalesCustomerMatch[] = chosen ? [chosen] : several ? calls.matches : [];
+  if (!targets.length && !calls.contacts.length) return null;
+  const showForm = targets.length > 0 && canLog;
+  return (
+    <section className="panel td-calls" aria-labelledby="customer-calls-title">
+      <div className="panel-head">
+        <div>
+          <h2 id="customer-calls-title">Calls</h2>
+          <p>{calls.contacts.length ? `${plural(calls.contacts.length, 'call')}, newest first` : 'What happened when someone called this salon.'}</p>
+        </div>
+        <Link className="btn quiet small" href="/today">Today&apos;s list</Link>
+      </div>
+      {calls.contactsAvailable ? (
+        <CallLog
+          contacts={calls.contacts}
+          today={today}
+          customerLabel={
+            several
+              ? (c) => {
+                  const match = byKey.get(c.customerKey);
+                  return match ? matchLabel(match, name) : c.customerName;
+                }
+              : undefined
+          }
+        />
+      ) : !showForm ? (
+        <p className="muted">{CONTACTS_MISSING_TEXT}.</p>
+      ) : null}
+      {showForm && !chosen ? (
+        <p className="sub td-inset">
+          This customer matches {calls.matches.length} sales customers. Log the call under the salon you called.
+        </p>
+      ) : null}
+      {showForm
+        ? targets.map((target) => (
+            <CustomerCallForm
+              key={target.key}
+              customerKey={target.key}
+              customerName={target.name || name}
+              today={today}
+              disabledText={calls.contactsAvailable ? null : CONTACTS_MISSING_TEXT}
+              label={several ? `${chosen ? 'Logged for' : 'For'} ${matchLabel(target, name)}` : null}
+            />
+          ))
+        : null}
+    </section>
+  );
+}
+
 function NotAvailable({ children }: { children: React.ReactNode }) {
   return <Shell title="Customer" trail={TRAIL}>{children}</Shell>;
 }
@@ -161,7 +248,10 @@ export default async function CustomerPage({ params }: { params: Params }) {
   const statementHref = `/customers/${encodeURIComponent(key)}/statement`;
   const title = contact.customer_name || contact.customer_code || contact.customer_email || key;
   const folder = driveFolderHref(contact.customer_folder_id);
-  const sales = await loadSales(key, can(user.role, 'sales.view'));
+  const [sales, calls] = await Promise.all([
+    loadSales(key, can(user.role, 'sales.view')),
+    loadCalls(key, can(user.role, 'sales.view')),
+  ]);
 
   return (
     <Shell
@@ -230,6 +320,8 @@ export default async function CustomerPage({ params }: { params: Params }) {
       </section>
 
       <MonthlyPanel invoices={invoices} currency={currency} otherCurrencies={otherCurrencies} />
+
+      {calls ? <CallsPanel calls={calls} name={title} canLog={can(user.role, 'sales.contact')} /> : null}
 
       {sales ? <WhatTheyBuy data={sales} /> : null}
 

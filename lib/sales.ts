@@ -35,7 +35,7 @@ import {
 // ---------------------------------------------------------------------------------------------
 
 /** Customer name as used for grouping and CRM matching; same as normalizeCustomerName(). */
-function nameSql(column: string): string {
+export function nameSql(column: string): string {
   return `lower(btrim(regexp_replace(COALESCE(${column}, ''), '\\s+', ' ', 'g')))`;
 }
 
@@ -50,7 +50,7 @@ const FAMILY_SQL = `COALESCE(NULLIF(btrim(p.family), ''), NULLIF(btrim(p.name), 
  * lines). customer_key: the customer code; an invoice without a code borrows the code of another
  * invoice with the same name; else the normalised name; else the invoice number.
  */
-const SALES_CTES = `range_params AS (
+export const SALES_CTES = `range_params AS (
     SELECT $1::date AS from_day, $2::date AS to_day, $3::date AS prev_from, $4::date AS prev_to
   ),
   inv_raw AS (
@@ -100,7 +100,7 @@ const SALES_CTES = `range_params AS (
  * code, else the CRM's spelling of its name when the CRM has that name; NULL otherwise.
  * The arguments are qualified column names (constants, never input).
  */
-function crmKeySql(codeColumn: string, normNameColumn: string): string {
+export function crmKeySql(codeColumn: string, normNameColumn: string): string {
   return `COALESCE(
     (SELECT crm.code FROM crm WHERE crm.code = ${codeColumn} LIMIT 1),
     (SELECT MAX(crm.name) FROM crm WHERE ${normNameColumn} <> '' AND crm.norm_name = ${normNameColumn})
@@ -113,7 +113,7 @@ function crmKeySql(codeColumn: string, normNameColumn: string): string {
 const IN_PERIOD = `(($1::date IS NULL OR invoice_date >= $1::date) AND invoice_date < $2::date)`;
 const IN_PREVIOUS = `($3::date IS NOT NULL AND invoice_date >= $3::date AND invoice_date < $4::date)`;
 
-function rangeParams(range: SalesRange): Array<string | null> {
+export function rangeParams(range: SalesRange): Array<string | null> {
   return [range.from, range.to, range.prevFrom, range.prevTo];
 }
 
@@ -121,7 +121,7 @@ const money = (column: string) => `COALESCE(ROUND(SUM(${column}), 2), 0)::float8
 const moneyWhere = (column: string, filter: string) => `COALESCE(ROUND(SUM(${column}) FILTER (WHERE ${filter}), 2), 0)::float8`;
 const units = (filter?: string) =>
   `COALESCE(ROUND(SUM(quantity)${filter ? ` FILTER (WHERE ${filter})` : ''}, 3), 0)::float8`;
-const DAY = (column: string) => `to_char(${column}, 'YYYY-MM-DD')`;
+export const DAY = (column: string) => `to_char(${column}, 'YYYY-MM-DD')`;
 
 const TOP_FAMILIES = 8;
 const TOP_PRODUCTS = 10;
@@ -130,7 +130,7 @@ const TO_CALL = 10;
 export const NEEDS_REVIEW_SHOWN = 8;
 
 /** Path of a CRM customer page, or null. */
-function crmHref(crmKey: string | null): string | null {
+export function crmHref(crmKey: string | null): string | null {
   const key = String(crmKey ?? '').trim();
   return key ? `/customers/${encodeURIComponent(key)}` : null;
 }
@@ -280,7 +280,7 @@ export type SalesCustomerProducts = {
 
 // $5 = key as given, $6 = key as a normalised name. Resolves a sales key, a customer code, a
 // customer name or a CRM key that is an e-mail (through the CRM invoices with that e-mail).
-const WANTED_CTES = `crm_match AS (
+export const WANTED_CTES = `crm_match AS (
     SELECT NULLIF(btrim(customer_code), '') AS code, ${nameSql('customer_name')} AS norm_name
     FROM invoices
     WHERE lower(btrim(customer_email)) = lower(btrim($5))
