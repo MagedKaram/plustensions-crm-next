@@ -89,10 +89,10 @@
 
 @media print {
   .mi-statement.panel { max-width: none; margin: 0; padding: 0; border: 0 !important; }
-  .mi-letterhead { border-bottom: 2pt solid #8f5233; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .mi-letterhead { border-bottom: 2pt solid var(--accent); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .mi-statement .mi-statement-table { border: 0 !important; }
   .mi-statement table { border-collapse: collapse; }
-  .mi-statement thead th { background: #f3ece8 !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .mi-statement thead th { background: var(--accent-soft) !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .mi-statement th, .mi-statement td { border-bottom: 1px solid #ccc; padding: 6px 8px; }
   .mi-statement tfoot th, .mi-statement tfoot td { border-bottom: 0; border-top: 1px solid #999; }
   .mi-statement a { text-decoration: none; }

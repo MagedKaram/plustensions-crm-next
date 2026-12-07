@@ -183,7 +183,7 @@ export function InvoiceCards({
 const SPLIT_SERIES: Series[] = [
   { key: 'paid', label: 'Paid', color: 'var(--series-1)' },
   { key: 'open', label: 'Not due yet', color: 'var(--series-2)' },
-  { key: 'overdue', label: 'Overdue', color: 'var(--danger)' },
+  { key: 'overdue', label: 'Overdue', color: 'var(--chart-overdue)' },
 ];
 /** Counted invoices that are neither paid nor pending; only drawn when there are any. */
 const OTHER_SERIES: Series = { key: 'other', label: 'Failed or in review', color: 'var(--series-4)' };
@@ -244,7 +244,7 @@ export function MonthlyChart({ split, currency }: { split: MonthSplit[]; currenc
 }
 
 const OWING_SERIES: Series[] = [
-  { key: 'overdue', label: 'Overdue', color: 'var(--danger)' },
+  { key: 'overdue', label: 'Overdue', color: 'var(--chart-overdue)' },
   { key: 'open', label: 'Not due yet', color: 'var(--series-2)' },
 ];
 
@@ -273,7 +273,7 @@ export function OwingChart({ owing, currency, limit = 6 }: { owing: OwingCustome
               value: fmt(r.overdue + r.open),
               note: r.maxDaysOverdue ? `${plural(r.maxDaysOverdue, 'day')} late` : plural(r.count, 'invoice'),
               parts: [
-                { key: 'overdue', label: 'Overdue', value: r.overdue, color: 'var(--danger)' },
+                { key: 'overdue', label: 'Overdue', value: r.overdue, color: 'var(--chart-overdue)' },
                 { key: 'open', label: 'Not due yet', value: r.open, color: 'var(--series-2)' },
               ],
             }))}

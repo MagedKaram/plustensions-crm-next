@@ -19,7 +19,9 @@ import { publicErrorMessage } from '@/lib/errors';
 import { dateTime, money, shortDate, todayIso } from '@/lib/format';
 import { decodeRouteParam, invoiceHref } from '@/lib/invoice-detail';
 import { can } from '@/lib/permissions';
+import { getSalesCustomerProducts, isSalesSchemaMissing, type SalesCustomerProducts } from '@/lib/sales';
 import { getCurrentUser } from '@/lib/session-server';
+import { WhatTheyBuy } from '../../components/sales/WhatTheyBuy';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = { title: 'Customer' };
@@ -31,7 +33,7 @@ const TRAIL = [{ href: '/customers', label: 'Customers' }];
 const SPLIT_SERIES: Series[] = [
   { key: 'paid', label: 'Paid', color: 'var(--series-1)' },
   { key: 'open', label: 'Not due yet', color: 'var(--series-2)' },
-  { key: 'overdue', label: 'Overdue', color: 'var(--danger)' },
+  { key: 'overdue', label: 'Overdue', color: 'var(--chart-overdue)' },
 ];
 
 /** Months shown in the chart: at most the last 12, starting at this customer's first invoice in them. */
@@ -90,6 +92,21 @@ function MonthlyPanel({ invoices, currency, otherCurrencies }: { invoices: Custo
   );
 }
 
+/**
+ * What the customer buys (sales lines), or null. Never breaks the customer page: no permission, no
+ * sales data, missing sales tables or any other error all leave the section out (errors are logged).
+ */
+async function loadSales(key: string, allowed: boolean): Promise<SalesCustomerProducts | null> {
+  if (!allowed) return null;
+  try {
+    return await getSalesCustomerProducts(key, todayIso());
+  } catch (caught) {
+    // Before migration 003 the sales tables are simply not there: nothing to log.
+    if (!isSalesSchemaMissing(caught)) publicErrorMessage(caught, 'Could not load sales', 'page /customers/[key] sales');
+    return null;
+  }
+}
+
 function NotAvailable({ children }: { children: React.ReactNode }) {
   return <Shell title="Customer" trail={TRAIL}>{children}</Shell>;
 }
@@ -144,6 +161,7 @@ export default async function CustomerPage({ params }: { params: Params }) {
   const statementHref = `/customers/${encodeURIComponent(key)}/statement`;
   const title = contact.customer_name || contact.customer_code || contact.customer_email || key;
   const folder = driveFolderHref(contact.customer_folder_id);
+  const sales = await loadSales(key, can(user.role, 'sales.view'));
 
   return (
     <Shell
@@ -212,6 +230,8 @@ export default async function CustomerPage({ params }: { params: Params }) {
       </section>
 
       <MonthlyPanel invoices={invoices} currency={currency} otherCurrencies={otherCurrencies} />
+
+      {sales ? <WhatTheyBuy data={sales} /> : null}
 
       <section className="panel flush" aria-labelledby="customer-invoices-title">
         <div className="panel-head mi-list-head">

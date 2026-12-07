@@ -14,7 +14,7 @@ function parse(raw: string | null): Parsed | null {
   }
 }
 
-// Only CSS colour values we write ourselves (var(--series-1), #b35f27) may become a style.
+// Only CSS colour values we write ourselves (var(--series-1), #1570cd) may become a style.
 const SAFE_COLOR = /^(var\(--[a-z0-9-]+\)|#[0-9a-f]{3,8})$/i;
 
 /**

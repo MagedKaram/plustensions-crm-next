@@ -1,0 +1,115 @@
+/* Styles for the sales pages (/sales, /sales/customers, /sales/products) and the "What they buy"
+   section of a customer page. Uses the tokens and components in app/globals.css; every selector
+   starts with an .sl- class (or a modifier that only those pages use). */
+
+/* ---- Toolbar: period picker + note ------------------------------------------------------------ */
+.sl-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 16px; }
+.sl-toolbar-note { color: var(--muted); font-size: 13px; }
+
+/* ---- Reorder status badges (always with a word). Red only as a light outline for "stopped buying". */
+.badge.sl-status.is-active { background: var(--success-soft); color: var(--success); }
+.badge.sl-status.is-due { background: var(--warn-soft); color: var(--warn-ink); }
+.badge.sl-status.is-lapsed { background: var(--surface); color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger-line); }
+.badge.sl-status.is-lost { background: var(--surface-3); color: var(--muted); }
+.sub .badge.sl-status { margin-top: 3px; }
+
+/* A drop against the previous period: amber, not red (most drops are normal ups and downs). */
+.delta.sl-down { background: var(--warn-soft); color: var(--warn-ink); }
+.delta .sl-arrow { font-size: 9px; }
+.sl-kpi-trend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+
+/* ---- Compact lists (products to check, stopped buying) ---------------------------------------- */
+.sl-list { list-style: none; margin: 0; padding: 0; }
+.sl-list li { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line-2); }
+.sl-list li:first-child { padding-top: 0; }
+.sl-list li:last-child { border-bottom: 0; padding-bottom: 0; }
+.sl-list-main { min-width: 0; overflow-wrap: anywhere; }
+.sl-list-side { flex: none; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sl-check { color: var(--warn); font-weight: 600; }
+
+/* ---- Customer list ---------------------------------------------------------------------------- */
+.sl-family { display: inline-block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.sl-cust-list .c-change .delta { justify-content: flex-end; }
+
+/* ---- What they buy (customer page) ------------------------------------------------------------ */
+.sl-buy-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 6px !important; }
+.sl-variants { white-space: normal; max-width: 52ch; }
+.sl-buys { align-items: start; }
+.sl-stopped { border-color: var(--danger-line); }
+
+/* ---- Phones ----------------------------------------------------------------------------------- */
+@media (max-width: 639.98px) {
+  .sl-toolbar .tabs { width: 100%; }
+  .sl-toolbar .tabs .tab { flex: 1 1 0; justify-content: center; padding: 0 8px; }
+  .sl-family { max-width: none; white-space: normal; }
+  .sl-status-tabs { flex-wrap: wrap; width: 100%; }
+
+  /* Customer list as compact cards: name + status, last order + gap, revenue + change, top family. */
+  .table-wrap.cards:is(.sl-cust-list, .sl-call-list) tbody tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 14px; row-gap: 10px; padding: 12px 14px;
+  }
+  .table-wrap.cards:is(.sl-cust-list, .sl-call-list) tbody td, .table-wrap.cards:is(.sl-cust-list, .sl-call-list) tbody th { padding: 0; border: 0; width: auto; min-width: 0; }
+  .table-wrap.cards:is(.sl-cust-list, .sl-call-list) .c-cust { grid-column: 1; }
+  .table-wrap.cards:is(.sl-cust-list, .sl-call-list) .c-cust::before { display: none; }
+  .table-wrap.cards:is(.sl-cust-list, .sl-call-list) .c-cust .main-cell { font-size: 15px; }
+  .table-wrap.cards:is(.sl-cust-list, .sl-call-list) .c-status { grid-column: 2; text-align: right; }
+  .table-wrap.cards:is(.sl-cust-list, .sl-call-list) .c-status::before { display: none; }
+  .table-wrap.cards.sl-cust-list .c-orders { display: none; }
+  .table-wrap.cards.sl-cust-list .c-family { grid-column: 1 / -1; padding-top: 8px; border-top: 1px solid var(--line-2); }
+  .table-wrap.cards.sl-cust-list .c-change .delta { justify-content: flex-start; }
+  .table-wrap.cards.sl-cust-list tbody tr:has(> .c-change) .c-family { grid-row: 4; }
+  .sl-list-side { white-space: normal; }
+}
+
+/* One column (under 1180px): "Stopped buying" comes before the long family list. */
+@media (max-width: 1180px) {
+  .sl-buys .sl-stopped { order: -1; }
+}
+@media (max-width: 639.98px) {
+  /* Families bought, as compact cards: the family on top, then times / last bought / revenue side by side. */
+  .table-wrap.cards.sl-buy-list tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; row-gap: 8px; padding: 12px 14px; }
+  .table-wrap.cards.sl-buy-list tbody td, .table-wrap.cards.sl-buy-list tbody th { padding: 0; border: 0; width: auto; min-width: 0; }
+  .table-wrap.cards.sl-buy-list .c-fam { grid-column: 1 / -1; }
+  .table-wrap.cards.sl-buy-list .c-fam::before { display: none; }
+}
+
+/* Monthly chart: labels of skipped months are blank, so the named ones may run over their neighbours. */
+.sl-months.is-sparse .cols-x span { overflow: visible; text-overflow: clip; }
+
+/* ---- Products list and family page ------------------------------------------------------------ */
+.sl-fam-list .c-change .delta { justify-content: flex-end; }
+.sl-fam-list .c-fam { min-width: 220px; }
+.sl-var-list .c-fam { min-width: 120px; }
+.sl-cust-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.sl-fam-lists, .sl-fam-top { align-items: start; }
+
+@media (max-width: 639.98px) {
+  /* Families, products of a family and the buyers of a family as compact cards: the name on top, the
+     numbers side by side under it. */
+  .table-wrap.cards:is(.sl-fam-list, .sl-var-list, .sl-fam-cust) tbody tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; row-gap: 8px; padding: 12px 14px;
+  }
+  .table-wrap.cards:is(.sl-fam-list, .sl-var-list, .sl-fam-cust) tbody td,
+  .table-wrap.cards:is(.sl-fam-list, .sl-var-list, .sl-fam-cust) tbody th { padding: 0; border: 0; width: auto; min-width: 0; }
+  .table-wrap.cards:is(.sl-fam-list, .sl-var-list) .c-fam,
+  .table-wrap.cards.sl-fam-cust .c-cust { grid-column: 1 / -1; }
+  .table-wrap.cards:is(.sl-fam-list, .sl-var-list) .c-fam::before,
+  .table-wrap.cards.sl-fam-cust .c-cust::before { display: none; }
+  .table-wrap.cards:is(.sl-fam-list, .sl-var-list) .c-fam .main-cell,
+  .table-wrap.cards.sl-fam-cust .c-cust .main-cell { font-size: 15px; }
+  .table-wrap.cards.sl-fam-list .c-change .delta { justify-content: flex-start; }
+  /* Buyers: last bought, units and revenue in one row; times bought stays on the desktop table. */
+  .table-wrap.cards.sl-fam-cust .c-times { display: none; }
+}
+
+/* Monthly chart on phones: 12 columns are about 20px wide, so name every other month (counted back from
+   this month, which is always named) and leave the column caps out (values stay in the tip and table). */
+.sl-months .cols-x span { min-width: 0; }
+@media (max-width: 639.98px) {
+  .sl-months .col-cap { display: none; }
+  .sl-months .cols-x span { overflow: visible; text-overflow: clip; }
+  .sl-months:not(.is-sparse) .cols-x span:nth-last-child(even) { visibility: hidden; }
+  /* Over 12 months the named months are every third one; on a phone name every sixth. */
+  .sl-months.is-sparse .cols-x span { visibility: hidden; }
+  .sl-months.is-sparse .cols-x span:nth-last-child(6n+1) { visibility: visible; }
+}

@@ -4,6 +4,7 @@ import './styles/money-in.css';
 import './styles/purchases.css';
 import './styles/reports.css';
 import './styles/admin.css';
+import './styles/sales.css';
 
 export const metadata: Metadata = {
   title: { default: 'Plus Tensions CRM', template: '%s - Plus Tensions' },

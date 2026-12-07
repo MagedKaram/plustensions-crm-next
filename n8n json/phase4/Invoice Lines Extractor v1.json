@@ -1,0 +1,374 @@
+{
+  "name": "Invoice Lines Extractor v1",
+  "nodes": [
+    {
+      "id": "82a221da-422f-4052-b5ec-b5521b6a7ddc",
+      "position": [
+        0,
+        0
+      ],
+      "name": "Lines Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "24731deb-cbd4-48b0-916e-a8bf76b104e4",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "invoice-lines-extract",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "6295d9cc-cecc-4695-9543-bd8591dad635",
+      "position": [
+        220,
+        0
+      ],
+      "name": "Check Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "// Only the main flow (and admin backfills) may call this: same shared secret as the reminder bridge.\nconst crypto = require('crypto');\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst want = String($env.REMINDER_WEBHOOK_SECRET || '').trim();\nif (want.length < 16) throw new Error('REMINDER_WEBHOOK_SECRET is missing or too short.');\nconst got = Buffer.from(String(headers['x-lines-secret'] || ''));\nconst exp = Buffer.from(want);\nif (got.length !== exp.length || !crypto.timingSafeEqual(got, exp)) return [];\nconst body = item.body || {};\nconst invoiceNumber = String(body.invoice_number || '').trim();\nif (!/^[A-Za-z0-9._-]{1,25}$/.test(invoiceNumber)) throw new Error('Lines extractor: invalid invoice_number ' + JSON.stringify(body.invoice_number));\nreturn [{ json: {\n  invoice_number: invoiceNumber,\n  drive_file_id: body.drive_file_id ? String(body.drive_file_id).trim() : '',\n  dry_run: body.dry_run === true,\n  source: String(body.source || 'main').slice(0, 20),\n} }];"
+      }
+    },
+    {
+      "id": "aaef4ef3-b81a-4e50-b08d-47ba4c68323f",
+      "position": [
+        440,
+        0
+      ],
+      "name": "Load Invoice",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- The invoice as the CRM has it: the analysis follows the CRM date and customer.\nSELECT invoice_number::text AS invoice_number, customer_code, customer_name,\n       to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date, total::text AS total,\n       COALESCE(NULLIF($2, ''), drive_file_id, central_drive_file_id) AS file_id, drive_file_name\nFROM invoices\nWHERE invoice_number::text = $1\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.invoice_number, $json.drive_file_id || ''] }}"
+        }
+      }
+    },
+    {
+      "id": "ca7a7d4f-3a3f-4dd7-bf1c-d102088ae342",
+      "position": [
+        660,
+        0
+      ],
+      "name": "Check Invoice Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "const req = $('Check Input').first().json;\nconst row = $input.first() ? $input.first().json : {};\nif (!row.invoice_number) throw new Error('Lines extractor: invoice ' + req.invoice_number + ' is not in the CRM.');\nif (!row.file_id) throw new Error('Lines extractor: invoice ' + req.invoice_number + ' has no Drive file.');\nreturn [{ json: row }];"
+      }
+    },
+    {
+      "id": "2c6ebaf8-6233-48c2-ab07-7d4d2b639c10",
+      "position": [
+        880,
+        0
+      ],
+      "name": "Download Invoice File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "PdlpnhCZCi74sNDN",
+          "name": "Google Drive account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.file_id }}",
+          "mode": "id"
+        },
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      }
+    },
+    {
+      "id": "64e89e93-8ef6-452a-90d2-9a4e721cfb7b",
+      "position": [
+        1100,
+        0
+      ],
+      "name": "Build Lines Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "const row = $('Check Invoice Row').first().json;\nconst bin = $input.first().binary && $input.first().binary.data;\nconst buffer = await this.helpers.getBinaryDataBuffer(0, 'data');\nif (!buffer || buffer.length === 0) throw new Error('Lines extractor: empty file for invoice ' + row.invoice_number);\nconst mime = String((bin && bin.mimeType) || '').toLowerCase();\nconst isPdf = mime === 'application/pdf' || buffer.subarray(0, 5).toString('ascii') === '%PDF-';\nconst b64 = buffer.toString('base64');\n\nconst NL = String.fromCharCode(10);\nconst PROMPT = [\n  'You read the product table of a Plus Tensions customer invoice (a PDF or an image of it).',\n  'Return ONLY the JSON object of the schema. No markdown, no explanation.',\n  'The product table has the columns: # | Omschrijven | Aantal | Price | Korting % | Subprijs | Totaal.',\n  'lines: one entry per table row, in printed order, across ALL pages. Include every row: shipping (\"verzenden kosten\"), rows with a negative quantity (returns) and rows with a 100% discount.',\n  'description: the Omschrijven text exactly as printed, with its shade or size code (7/00, 8.11, 100ML, 30 VOL). If the printed name ends with \"...\", keep the \"...\". If a name wraps onto a second line, join the parts with one space.',\n  'quantity: Aantal (can be negative). list_price: Price. discount_pct: Korting % as a number (25 for 25%; 0 when empty). unit_net_price: Subprijs. line_total: Totaal (negative for returns).',\n  'Totals box: subtotal_before_discount (total before discount), discount_amount (the discount, as a positive number), total_excl_vat (total excluding BTW), vat_amount (BTW), total_incl_vat (the final amount to pay).',\n  'Header: invoice_number (Factuurnummer), invoice_date (Factuurdatum as YYYY-MM-DD), customer_code (Klantcode), customer_name.',\n  'Numbers are in European format: \"1.659,41\" is 1659.41. Return numbers, not strings. Never invent rows or values; use null for a value that is not visible.',\n].join(NL);\n\nconst content = isPdf\n  ? [{ type: 'file', file: { filename: 'invoice-' + row.invoice_number + '.pdf', file_data: 'data:application/pdf;base64,' + b64 } }, { type: 'text', text: PROMPT }]\n  : [{ type: 'text', text: PROMPT }, { type: 'image_url', image_url: { url: 'data:' + (['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(mime) ? mime : 'image/jpeg') + ';base64,' + b64 } }];\n\nconst str = { type: ['string', 'null'] };\nconst num = { type: ['number', 'null'] };\nconst LINE = {\n  type: 'object', additionalProperties: false,\n  properties: { description: { type: 'string' }, quantity: num, list_price: num, discount_pct: num, unit_net_price: num, line_total: num },\n  required: ['description', 'quantity', 'list_price', 'discount_pct', 'unit_net_price', 'line_total'],\n};\nconst SCHEMA = {\n  type: 'object', additionalProperties: false,\n  properties: {\n    invoice_number: str, invoice_date: str, customer_code: str, customer_name: str,\n    lines: { type: 'array', items: LINE },\n    subtotal_before_discount: num, discount_amount: num, total_excl_vat: num, vat_amount: num, total_incl_vat: num,\n  },\n};\nSCHEMA.required = Object.keys(SCHEMA.properties);\n\nconst body = {\n  model: 'anthropic/claude-sonnet-4.6',\n  temperature: 0,\n  top_p: 1,\n  seed: 7,\n  max_tokens: 16000,\n  messages: [{ role: 'user', content }],\n  response_format: { type: 'json_schema', json_schema: { name: 'invoice_lines', strict: true, schema: SCHEMA } },\n};\nif (isPdf) body.plugins = [{ id: 'file-parser', pdf: { engine: 'native' } }];\nreturn [{ json: { body } }];"
+      }
+    },
+    {
+      "id": "6ee815dc-78f4-44da-8597-d88d08eb3c9b",
+      "position": [
+        1320,
+        0
+      ],
+      "name": "OpenRouter Read Lines",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENROUTER_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "HTTP-Referer",
+              "value": "={{ $env.OPENROUTER_SITE_URL || \"https://n8n.local\" }}"
+            },
+            {
+              "name": "X-Title",
+              "value": "n8n Invoice Lines Extractor"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}",
+        "options": {
+          "timeout": 240000
+        }
+      }
+    },
+    {
+      "id": "9cc9ad2b-178c-4574-9cce-607b4ada6bd8",
+      "position": [
+        1540,
+        0
+      ],
+      "name": "Parse + Check Lines",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "// Product name cleanup shared by the history import and the n8n lines extractor.\n// Input: a raw product name as printed on a Plus Tensions customer invoice.\n// Output: { name, family, variant } in upper case. Pure function, no dependencies.\n// The text layer of these PDFs sometimes drops the letter L (\"100M\" for \"100ML\"), and the\n// invoice template cuts long names with \"...\". Known cases are mapped explicitly in FIXES.\n\nconst FIXES = {\n  'CMOOD COLOR CERAM 5/3': 'MOOD COLOR CREAM 5/3',\n  'COLOR CREAM MOOD 3': 'MOOD COLOR CREAM 3',\n  '8MOOD DEMI DOUBLE 100ML 7.88': 'MOOD DEMI DOUBLE 100ML 7.88',\n  'UXURY VOL UP SHAMPOO 250': 'LUXURY VOL UP SHAMPOO 250ML',\n  'LUXURY VOL UP SHAMPOO 250': 'LUXURY VOL UP SHAMPOO 250ML',\n  'LUXURY UP STYLE DRY TEXTURIZER U1 200ML 200ML': 'LUXURY UP STYLE DRY TEXTURIZER 200ML',\n  'LUXURY SMOTHER SPA SHAMPOO 250ML': 'LUXURY SMOOTHER SPA SHAMPOO 250ML',\n  'BODY BUILDER DENSIFYING SHAMPOO 1000...': 'BODY BUILDER DENSIFYING SHAMPOO 1000ML',\n  'COLOR PROTECT CONDITIONER 1000...': 'COLOR PROTECT CONDITIONER 1000ML',\n  'VEGGIE RELAXING CONDITIONER 500...': 'VEGGIE RELAXING CONDITIONER 500ML',\n  'ULTRA CARE RESTORING SH 400...': 'ULTRA CARE RESTORING SHAMPOO 400ML',\n  'ULTRA CARE RESTORING SH 400ML': 'ULTRA CARE RESTORING SHAMPOO 400ML',\n  'ULTRA CARE RESTORING MOUSSE 20...': 'ULTRA CARE RESTORING MOUSSE 200ML',\n  'KERATIN 2IN1 CREAM LONG HAIR 200...': 'KERATIN 2IN1 CREAM LONG HAIR 200ML',\n  'SILVER SPECIFIC SHAMPOO 1000': 'SILVER SPECIFIC SHAMPOO 1000ML',\n  'DAILY C LEAVE-IN CONDITIONER 200ML': 'DAILY CARE LEAVE-IN CONDITIONER 200ML',\n  'SUNCARE LEAVE IN 10 IN 1 200ML': 'SUNCARE LEAVE-IN 10 IN 1 200ML',\n  'WELLA BLONDO 800G': 'WELLA BLONDOR 800G',\n  'WELLA BLONDOR7 800G': 'WELLA BLONDOR 7 800G',\n  'WELLA BLONDOR9 800G': 'WELLA BLONDOR 9 800G',\n};\n\n// MOOD care lines are named without the brand on the price list; invoices mix both forms.\nconst MOOD_CARE = ['COLOR PROTECT', 'SILVER SPECIFIC', 'DAILY CARE', 'ULTRA CARE', 'KERATIN', 'VEGGIE', 'SUNCARE', 'DREAM CURLS', 'DEEP CLEANCING'];\n\n// Families whose last token is a shade number.\nconst SHADE_FAMILIES = [\n  'MOOD COLOR CREAM ARCTIC VIBES 100ML', 'MOOD COLOR CREAM', 'MOOD COLOR 100ML', 'MOOD DEMI DOUBLE 100ML',\n  'IMAGINE! COLOR NH3 (VEGAN) 120ML', 'MOOD PAINT COLORS NEUTRAL', 'DR JACKSON',\n];\nconst COLOR_WORDS = ['ANTI-ROSSO', 'ROSSO', 'BLUE', 'VIOLA', 'ARANCIO'];\n\nfunction clean(raw) {\n  let s = String(raw || '').toUpperCase().replace(/\\s+/g, ' ').trim();\n  s = s.replace(/(\\d)\\s*M\\s*L{1,2}\\b/g, '$1ML');        // \"200M L\", \"100MLL\", \"5000 ML\" -> \"200ML\"\n  s = s.replace(/(\\d)\\s+G\\b/g, '$1G');                   // \"800 G\" -> \"800G\"\n  s = s.replace(/(\\d)M(?=\\s|$|\\.\\.\\.)/g, '$1ML');        // dropped L: \"100M\" -> \"100ML\"\n  s = s.replace(/(\\d)ML\\.(?=\\s|\\d)/g, '$1ML ');          // \"100ML. 1\", \"100ML.7/22\" -> \"100ML 1\"\n  s = s.replace(/([A-Z])(\\d{3,4}(ML|\\.\\.\\.))/g, '$1 $2'); // \"CONDITIONER1000ML\" -> \"CONDITIONER 1000ML\"\n  s = s.replace(/\\s+/g, ' ').trim();\n  return s;\n}\n\nfunction normalizeProduct(raw) {\n  let s = clean(raw);\n  if (s === 'VERZENDEN KOSTEN') return { name: s, family: s, variant: null, isProduct: false };\n  for (const line of MOOD_CARE) if (s.startsWith('MOOD ' + line)) { s = s.slice(5); break; }\n  if (FIXES[s]) s = FIXES[s];\n  s = s.replace(/\\s+/g, ' ').trim();\n\n  let family = s, variant = null;\n  const fam = SHADE_FAMILIES.find(f => s.startsWith(f + ' '));\n  if (fam) {\n    family = fam;\n    variant = s.slice(fam.length + 1).replace(/\\s+NEW$/, '');\n    if (fam === 'MOOD COLOR 100ML') variant = variant.replace(/^(\\d{1,2})\\.(\\d{1,2})$/, '$1/$2');\n    if (fam === 'MOOD COLOR CREAM ARCTIC VIBES 100ML') variant = variant.replace(/^(\\d{1,2})AV$/, '$1/00AV');\n    if (fam === 'MOOD COLOR CREAM' && !COLOR_WORDS.includes(variant) && !/^[\\d\\/]+$/.test(variant)) { family = s; variant = null; }\n    s = variant ? family + ' ' + variant : family;\n  } else {\n    let m;\n    if ((m = s.match(/^(.*\\S) (\\d+ VOL|\\d+%|\\d+V)$/))) { family = m[1]; variant = m[2]; }\n    else if ((m = s.match(/^(.*\\S) (\\d+(?:ML|G))$/)) && !/\\.\\.\\.$/.test(s)) { family = m[1]; variant = m[2]; }\n  }\n  return { name: s, family, variant, isProduct: true };\n}\n\n\nconst req = $('Check Input').first().json;\nconst inv = $('Check Invoice Row').first().json;\nconst res = $input.first().json;\nconst raw = res && res.choices && res.choices[0] && res.choices[0].message ? res.choices[0].message.content : null;\nlet data;\ntry {\n  data = typeof raw === 'string' ? JSON.parse(raw.trim().replace(/^```(?:json)?\\s*/, '').replace(/\\s*```$/, '')) : raw;\n} catch (e) {\n  throw new Error('Lines extractor: the model answer for invoice ' + req.invoice_number + ' is not JSON.');\n}\nif (!data || !Array.isArray(data.lines) || data.lines.length === 0) throw new Error('Lines extractor: no lines read for invoice ' + req.invoice_number + '.');\n\nconst toNum = (v) => (v === null || v === undefined || v === '' ? null : Number(v));\nconst r2 = (v) => Math.round(v * 100) / 100;\nconst notes = [];\nconst lines = data.lines.map((l, i) => {\n  const p = normalizeProduct(l.description);\n  const q = toNum(l.quantity), lp = toNum(l.list_price), d = toNum(l.discount_pct) === null ? 0 : toNum(l.discount_pct);\n  const un = toNum(l.unit_net_price), lt = toNum(l.line_total);\n  if (!Number.isFinite(q) || !Number.isFinite(lt)) notes.push('line ' + (i + 1) + ': quantity or total missing');\n  else if (Number.isFinite(lp)) {\n    const expected = q * lp * (1 - d / 100);\n    // The invoice prints the discount % rounded (13% for a real 13.33%): allow any discount within half a\n    // printed step of d (0.5 for a whole number, 0.05 for one decimal). The totals checks below stay strict.\n    const pctSlack = d !== 0 ? 0.5 / Math.pow(10, (String(d).split('.')[1] || '').length) : 0;\n    if (Math.abs(expected - lt) > 0.02 + 0.006 * Math.abs(q) + Math.abs(q * lp) * pctSlack / 100) notes.push('line ' + (i + 1) + ': ' + q + ' x ' + lp + ' -' + d + '% is ' + r2(expected) + ', printed ' + lt);\n  }\n  return {\n    line_no: i + 1, raw_name: String(l.description || '').trim(),\n    product_name: p.isProduct ? p.name : null, family: p.isProduct ? p.family : null, variant: p.isProduct ? p.variant : null,\n    is_product: p.isProduct, quantity: q, list_price: lp, discount_pct: d, unit_net_price: un, line_total: lt,\n  };\n});\nconst sumLines = r2(lines.reduce((a, l) => a + (Number.isFinite(l.line_total) ? l.line_total : 0), 0));\nconst excl = toNum(data.total_excl_vat), vat = toNum(data.vat_amount), incl = toNum(data.total_incl_vat);\nif (excl === null || Math.abs(sumLines - excl) > 0.05) notes.push('lines add up to ' + sumLines + ', the invoice says ' + excl + ' before VAT');\nif (excl !== null && vat !== null && incl !== null && Math.abs(excl + vat - incl) > 0.02) notes.push(excl + ' + VAT ' + vat + ' is not ' + incl);\nif (inv.total !== null && inv.total !== undefined && inv.total !== '' && (incl === null || Math.abs(Number(inv.total) - incl) > 0.02)) notes.push('total ' + incl + ' differs from the CRM total ' + inv.total);\nconst normNo = (v) => String(v || '').replace(/\\s+/g, '').toUpperCase();\nif (data.invoice_number && normNo(data.invoice_number) !== normNo(req.invoice_number)) notes.push('the file shows invoice ' + data.invoice_number);\nif (data.customer_code && inv.customer_code && String(data.customer_code).trim() !== String(inv.customer_code).trim()) notes.push('file customer code ' + data.customer_code + ', CRM ' + inv.customer_code);\n\nconst complete = lines.every((l) => Number.isFinite(l.quantity) && Number.isFinite(l.line_total));\nconst payload = {\n  invoice_number: req.invoice_number,\n  invoice_date: inv.invoice_date || data.invoice_date,\n  customer_code: inv.customer_code || data.customer_code,\n  customer_name: inv.customer_name || data.customer_name,\n  subtotal_before_discount: toNum(data.subtotal_before_discount),\n  discount_amount: toNum(data.discount_amount),\n  total_excl_vat: excl, vat_amount: vat, total_incl_vat: incl,\n  checks_ok: notes.length === 0,\n  check_notes: notes.join('; ').slice(0, 2000),\n  source_ref: inv.file_id,\n  lines,\n};\nif (!payload.invoice_date) throw new Error('Lines extractor: no invoice date for ' + req.invoice_number + '.');\nreturn [{ json: {\n  invoice_number: req.invoice_number, customer_name: payload.customer_name, dry_run: req.dry_run, can_save: complete,\n  checks_ok: payload.checks_ok, check_notes: payload.check_notes, line_count: lines.length, payload,\n} }];"
+      }
+    },
+    {
+      "id": "765454a3-a7e8-4147-9fe7-dd20f13c06db",
+      "position": [
+        1760,
+        0
+      ],
+      "name": "Skip Save On Dry Run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "return $input.all().filter((it) => it.json.dry_run !== true);"
+      }
+    },
+    {
+      "id": "5c6f05d3-3575-498f-846c-48b1299bcbdd",
+      "position": [
+        1980,
+        0
+      ],
+      "name": "Save Lines",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "credentials": {
+        "postgres": {
+          "id": "La48MvH0K8wYKJw5",
+          "name": "Postgres account"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- A read with a line that has no quantity or total is reported, not saved.\nSELECT CASE WHEN $2::boolean THEN save_sales_invoice($1::jsonb)\n            ELSE jsonb_build_object('invoice_number', $3::text, 'saved', false, 'reason', 'incomplete_lines') END AS result;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.payload), $json.can_save ? 'true' : 'false', $json.invoice_number] }}"
+        }
+      }
+    },
+    {
+      "id": "5cf11f41-30da-48dc-8f14-16951b587611",
+      "position": [
+        2200,
+        0
+      ],
+      "name": "Build Review Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "const p = $('Parse + Check Lines').first().json;\nconst r = ($input.first() && $input.first().json.result) || {};\nif (p.checks_ok && r.saved !== false) return [];\nconst chatId = String($env.ADMIN_CHAT_ID || '').trim();\nif (!chatId) return [];\nconst NL = String.fromCharCode(10);\nconst text = [\n  'Invoice lines need a look',\n  'Invoice: ' + p.invoice_number,\n  'Customer: ' + (p.customer_name || '-'),\n  'Lines read: ' + p.line_count,\n  r.reason === 'incomplete_lines' ? 'Not saved: a line has no quantity or total.'\n    : r.saved === false ? 'Not saved: an earlier read that passed the checks is kept.' : 'Saved, marked as not checked.',\n  'The invoice itself was sent normally.',\n  'Problems: ' + (p.check_notes || '-'),\n].join(NL);\nreturn [{ json: { telegram_chat_id: chatId, telegram_text: text } }];"
+      }
+    },
+    {
+      "id": "222aec14-8bd8-483b-94e8-7c2fb0450bf6",
+      "position": [
+        2420,
+        0
+      ],
+      "name": "Telegram: Lines Need A Look",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      },
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ String($json.telegram_text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Lines Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Input": {
+      "main": [
+        [
+          {
+            "node": "Load Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Invoice": {
+      "main": [
+        [
+          {
+            "node": "Check Invoice Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Invoice Row": {
+      "main": [
+        [
+          {
+            "node": "Download Invoice File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Invoice File": {
+      "main": [
+        [
+          {
+            "node": "Build Lines Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Lines Request": {
+      "main": [
+        [
+          {
+            "node": "OpenRouter Read Lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenRouter Read Lines": {
+      "main": [
+        [
+          {
+            "node": "Parse + Check Lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse + Check Lines": {
+      "main": [
+        [
+          {
+            "node": "Skip Save On Dry Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Save On Dry Run": {
+      "main": [
+        [
+          {
+            "node": "Save Lines",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Lines": {
+      "main": [
+        [
+          {
+            "node": "Build Review Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Review Alert": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Lines Need A Look",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Amsterdam",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "tlq1t5NfS1VcowDT"
+  }
+}

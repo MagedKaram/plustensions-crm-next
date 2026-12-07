@@ -20,9 +20,9 @@
 .pt-reports .rpt-lines li { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); }
 .pt-reports .rpt-lines b { color: var(--ink-2); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pt-reports .kpi.hero .rpt-lines { border-top-color: rgba(255,255,255,.12); }
-.pt-reports .kpi.hero .rpt-lines li { color: #b7bcc4; }
-.pt-reports .kpi.hero .rpt-lines b { color: #fff; }
-.pt-reports .kpi.hero .sub { color: #b7bcc4; }
+.pt-reports .kpi.hero .rpt-lines li { color: var(--on-dark-3); }
+.pt-reports .kpi.hero .rpt-lines b { color: var(--on-dark); }
+.pt-reports .kpi.hero .sub { color: var(--on-dark-3); }
 
 /* ---- Charts --------------------------------------------------------------------------------- */
 /* Grouped columns: let the group shrink with the column so 12 months x 3 series fit any width. */

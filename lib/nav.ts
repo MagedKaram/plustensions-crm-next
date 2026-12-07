@@ -4,7 +4,7 @@
 
 import { can, pagePermission, type Role } from './permissions';
 
-export type NavIcon = 'invoice' | 'users' | 'phone' | 'box' | 'receipt' | 'chart' | 'lock' | 'shield' | 'upload' | 'home';
+export type NavIcon = 'invoice' | 'users' | 'phone' | 'trend' | 'box' | 'receipt' | 'chart' | 'lock' | 'shield' | 'upload' | 'home';
 export type NavCountKey = 'overdue' | 'needsCall';
 
 export type NavTab = { href: string; label: string; match: (path: string) => boolean };
@@ -35,6 +35,12 @@ const GOODS_TABS: NavTab[] = [
   { href: '/reports/goods', label: 'Report', match: at('/reports/goods') },
 ];
 
+const SALES_TABS: NavTab[] = [
+  { href: '/sales', label: 'Overview', match: exactly('/sales') },
+  { href: '/sales/customers', label: 'Customers', match: at('/sales/customers') },
+  { href: '/sales/products', label: 'Products', match: at('/sales/products') },
+];
+
 const EXPENSE_TABS: NavTab[] = [
   { href: '/bank', label: 'Expenses', match: at('/bank') },
   { href: '/tax/upload', label: 'Upload', match: at('/tax/upload') },
@@ -48,6 +54,12 @@ export const NAV: NavSection[] = [
       { href: '/', label: 'Invoices', icon: 'invoice', match: (p) => p === '/' || at('/invoices')(p), count: 'overdue', bottom: true },
       { href: '/customers', label: 'Customers', icon: 'users', match: at('/customers'), bottom: true },
       { href: '/accountant', label: 'Needs a call', short: 'Calls', icon: 'phone', match: at('/accountant'), count: 'needsCall', bottom: true },
+    ],
+  },
+  {
+    title: 'Sales',
+    items: [
+      { href: '/sales', label: 'Sales', icon: 'trend', match: at('/sales'), tabs: SALES_TABS },
     ],
   },
   {

@@ -458,8 +458,8 @@ function CostsAndVat({ data }: { data: PnlCurrency }) {
             <SegmentedBar
               label={`Costs in ${cur}`}
               parts={[
-                { key: 'goods', label: 'Goods', value: t.goods, color: 'var(--series-2)', display: reportMoney(t.goods, cur) },
-                { key: 'expenses', label: 'Expenses', value: t.expenses, color: 'var(--series-3)', display: reportMoney(t.expenses, cur) },
+                { key: 'goods', label: 'Goods', value: t.goods, color: 'var(--series-2)', darkText: true, display: reportMoney(t.goods, cur) },
+                { key: 'expenses', label: 'Expenses', value: t.expenses, color: 'var(--series-3)', darkText: true, display: reportMoney(t.expenses, cur) },
               ]}
             />
           </>
