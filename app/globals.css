@@ -1,68 +1,68 @@
-/* Plus Tensions CRM: aubergine design system.
-   One accent (aubergine, the violet of a hair toner), ink for primary actions, a faintly violet neutral
-   canvas, status colours only for status. Red (crimson) is kept for failures and the one overdue count;
+/* Plus Tensions CRM: navy and blue design system (from a Dribbble CRM dashboard reference).
+   One accent (blue), navy ink for primary actions and the hero card, a cool neutral
+   canvas, status colours only for status. Red is kept for failures and the one overdue count;
    overdue money in cards and charts uses the amber chart tone, always with the word "Overdue".
    Old names (--copper*, --brand*, .btn.ghost, .kpi.is-warn, .badge.paid, ...) keep working. */
 :root {
   color-scheme: light;
   /* Text */
-  --ink: #1e1c24;
-  --ink-2: #3a3744;
-  --muted: #5d5a69;
-  --muted-2: #8b8897;
+  --ink: #0e2135;
+  --ink-2: #2b3b4e;
+  --muted: #55657a;
+  --muted-2: #8794a6;
   /* Surfaces and lines */
-  --canvas: #f6f5f8;
+  --canvas: #f3f5f8;
   --surface: #ffffff;
-  --surface-2: #fbfafc;
-  --surface-3: #f1f0f4;
-  --surface-hover: #faf9fb;
-  --line: #e4e2e9;
-  --line-2: #efedf2;
-  --line-strong: #cfccd6;
-  /* Accent: aubergine (text on white 8.1:1, on --accent-soft 7.0:1) */
-  --accent: #6a3d82;
-  --accent-ink: #522d66;
-  --accent-soft: #f3edf6;
-  --accent-line: #e2d4ea;
-  --accent-tint: rgba(106,61,130,.12);
-  /* On the dark hero card, toasts and the bulk bar (contrast on --ink: 10:1, 10:1, 7.5:1) */
+  --surface-2: #f9fafc;
+  --surface-3: #edf0f4;
+  --surface-hover: #f6f8fb;
+  --line: #e1e6ed;
+  --line-2: #ecf0f4;
+  --line-strong: #c9d2dd;
+  /* Accent: blue (text on white 5.0:1, --accent-ink on --accent-soft 6.5:1) */
+  --accent: #1570cd;
+  --accent-ink: #0d559f;
+  --accent-soft: #e8f1fc;
+  --accent-line: #c4dbf5;
+  --accent-tint: rgba(21,112,205,.12);
+  /* On the dark hero card, toasts and the bulk bar (contrast on navy --ink: --on-dark-2 10.2:1, --on-dark-3 7.4:1, --accent-on-dark 8.9:1) */
   --on-dark: #ffffff;
-  --on-dark-2: #cbc8d3;
-  --on-dark-3: #aeabb8;
-  --accent-on-dark: #d6c1e8;
-  /* Status (only where colour means good / attention / bad); every *-ink is >= 7:1 on its *-soft */
-  --success: #17723f;
-  --success-ink: #0f5a2e;
-  --success-soft: #e8f4ec;
-  --success-line: #c0dfcb;
+  --on-dark-2: #c2cedb;
+  --on-dark-3: #9fb0c3;
+  --accent-on-dark: #8ec5f6;
+  /* Status (only where colour means good / attention / bad); every *-ink is >= 6.5:1 on its *-soft */
+  --success: #15784a;
+  --success-ink: #0e5c38;
+  --success-soft: #e7f5ee;
+  --success-line: #bde2cf;
   --warn: #8f5a00;
   --warn-ink: #6b4300;
   --warn-soft: #fcf3e2;
   --warn-line: #efd7aa;
-  --danger: #b0223f;
-  --danger-ink: #8a1a31;
-  --danger-soft: #fcecef;
-  --danger-line: #f3c3cd;
-  --info: #2b5fae;
-  --info-ink: #1d4683;
-  --info-soft: #e9f0fb;
-  --info-line: #c6d6f1;
+  --danger: #c8303a;
+  --danger-ink: #9c1f28;
+  --danger-soft: #fdeced;
+  --danger-line: #f5c4c7;
+  --info: #1570cd;
+  --info-ink: #0d559f;
+  --info-soft: #e8f1fc;
+  --info-line: #c4dbf5;
   /* Chart series. Validated with the dataviz validator (light, white surface), adjacent AND all pairs:
-     lightness band, chroma floor, CVD (worst 10.9) and normal-vision (worst 15.1) separation, >= 3:1.
+     lightness band, chroma floor, CVD (worst 8.6) and normal-vision (worst 17.8) separation, >= 3:1.
      Labels inside a mark: white on 1 and 4, --ink on 2 and 3 (all >= 4.5:1). */
-  --series-1: #6f4596; /* aubergine */
-  --series-2: #0098a5; /* teal */
-  --series-3: #bb7b1c; /* amber */
-  --series-4: #2f6fd8; /* blue */
+  --series-1: #1570cd; /* blue */
+  --series-2: #00a3a1; /* teal */
+  --series-3: #b97a12; /* amber */
+  --series-4: #a4479e; /* magenta */
   /* Overdue money in charts: the amber series, never the status red. */
   --chart-overdue: var(--series-3);
   /* Ordinal ramp (aging): light to dark amber, validated monotone on white and on --ink */
-  --ramp-1: #dea34c;
-  --ramp-2: #c4842a;
-  --ramp-3: #a26716;
-  --ramp-4: #83500c;
-  --ramp-5: #5c3806;
-  --grid: #ecebf0;
+  --ramp-1: #e0a74f;
+  --ramp-2: #c6872b;
+  --ramp-3: #a46917;
+  --ramp-4: #84510d;
+  --ramp-5: #5d3906;
+  --grid: #ebeef2;
   /* Old names, mapped to the new system */
   --copper: var(--accent);
   --copper-ink: var(--accent-ink);
@@ -72,15 +72,15 @@
   --brand-ink: var(--accent-ink);
   --brand-soft: var(--accent-soft);
   /* Shape */
-  --shadow-sm: 0 1px 2px rgba(30,28,36,.06);
-  --shadow: 0 12px 32px rgba(30,28,36,.14), 0 2px 6px rgba(30,28,36,.06);
+  --shadow-sm: 0 1px 2px rgba(14,33,53,.06);
+  --shadow: 0 12px 32px rgba(14,33,53,.14), 0 2px 6px rgba(14,33,53,.06);
   --radius: 12px;
   --radius-sm: 8px;
   --radius-pill: 999px;
   --font-display: 'Geist', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-body: 'Geist', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  --focus: 0 0 0 3px rgba(106,61,130,.28);
+  --focus: 0 0 0 3px rgba(21,112,205,.28);
 }
 
 * { box-sizing: border-box; }
@@ -186,16 +186,16 @@ a:hover { color: var(--accent-ink); text-decoration: underline; text-underline-o
 .content { padding: 22px 36px 64px; max-width: 1400px; width: 100%; margin: 0 auto; }
 
 /* ------------------------------------------------------------------------------------------------
-   Buttons: primary (ink), accent (aubergine), secondary (.ghost / .secondary), quiet, danger, success.
+   Buttons: primary (ink), accent (blue), secondary (.ghost / .secondary), quiet, danger, success.
    Sizes: default 38px, .small 32px, .large 44px, .icon square.
    ------------------------------------------------------------------------------------------------ */
 .btn {
-  --btn-bg: var(--ink); --btn-fg: var(--on-dark); --btn-line: var(--ink); --btn-hover: #36333f;
+  --btn-bg: var(--ink); --btn-fg: var(--on-dark); --btn-line: var(--ink); --btn-hover: #22364b;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; position: relative;
   font-family: var(--font-body); font-weight: 600; font-size: 13.5px; line-height: 1; white-space: nowrap;
   height: 38px; padding: 0 14px; border-radius: var(--radius-sm);
   border: 1px solid var(--btn-line); background: var(--btn-bg); color: var(--btn-fg);
-  box-shadow: 0 1px 0 rgba(255,255,255,.08) inset, 0 1px 2px rgba(30,28,36,.08);
+  box-shadow: 0 1px 0 rgba(255,255,255,.08) inset, 0 1px 2px rgba(14,33,53,.08);
   transition: background .12s ease, border-color .12s ease, color .12s ease, box-shadow .12s ease;
   text-decoration: none;
 }
@@ -206,7 +206,7 @@ a:hover { color: var(--accent-ink); text-decoration: underline; text-underline-o
 .btn.accent { --btn-bg: var(--accent); --btn-line: var(--accent); --btn-hover: var(--accent-ink); }
 .btn.ghost, .btn.secondary {
   --btn-bg: var(--surface); --btn-fg: var(--ink); --btn-line: var(--line); --btn-hover: var(--surface-2);
-  box-shadow: 0 1px 2px rgba(30,28,36,.05);
+  box-shadow: 0 1px 2px rgba(14,33,53,.05);
 }
 .btn.ghost:hover, .btn.secondary:hover { border-color: var(--line-strong); }
 .btn.quiet {
@@ -243,7 +243,7 @@ a:hover { color: var(--accent-ink); text-decoration: underline; text-underline-o
 }
 .tab:hover { color: var(--ink); background: rgba(255,255,255,.6); text-decoration: none; }
 .tab[aria-current="page"], .tab[aria-selected="true"], .tab.active {
-  background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(30,28,36,.1), 0 0 0 1px rgba(30,28,36,.04);
+  background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(14,33,53,.1), 0 0 0 1px rgba(14,33,53,.04);
 }
 .tab-count { font-size: 12px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tab.is-alert .tab-count { color: var(--danger); }
@@ -302,7 +302,7 @@ a.kpi:hover { text-decoration: none; border-color: var(--line-strong); }
 /* Hero card: the one dark card per page; carries the number that matters most. */
 .kpi.hero {
   background: var(--ink); border-color: var(--ink); color: var(--on-dark);
-  background-image: radial-gradient(120% 140% at 100% 0%, rgba(111,69,150,.42), transparent 58%);
+  background-image: radial-gradient(120% 140% at 100% 0%, rgba(21,112,205,.38), transparent 58%);
 }
 .kpi.hero .kpi-label { color: var(--on-dark-2); }
 .kpi.hero .kpi-icon { background: rgba(255,255,255,.08); color: var(--accent-on-dark); }
@@ -413,7 +413,7 @@ a.badge:hover { text-decoration: none; filter: brightness(.97); }
 .cols-grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--grid); pointer-events: none; }
 .col { position: relative; flex: 1 1 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; min-width: 0; outline: none; cursor: default; }
 .col-hit { position: absolute; inset: 0 -2px; border-radius: 6px; }
-.col:hover .col-hit, .col:focus-visible .col-hit { background: rgba(30,28,36,.04); }
+.col:hover .col-hit, .col:focus-visible .col-hit { background: rgba(14,33,53,.04); }
 .col:focus-visible .col-hit { box-shadow: var(--focus); }
 .col-stack { position: relative; width: min(28px, 62%); display: flex; flex-direction: column-reverse; gap: 2px; }
 .col-group { position: relative; display: flex; align-items: flex-end; gap: 3px; height: 100%; }
@@ -646,7 +646,7 @@ label { display: block; font-size: 13px; font-weight: 600; color: var(--ink-2); 
 /* Confirm modal */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 18px;
-  background: rgba(30,28,36,.38); backdrop-filter: blur(2px); animation: fade-in .12s ease-out;
+  background: rgba(14,33,53,.38); backdrop-filter: blur(2px); animation: fade-in .12s ease-out;
 }
 .confirm-modal {
   width: min(460px, 100%); background: var(--surface); border: 1px solid var(--line);
@@ -665,7 +665,7 @@ label { display: block; font-size: 13px; font-weight: 600; color: var(--ink-2); 
    ------------------------------------------------------------------------------------------------ */
 .login-page {
   min-height: 100vh; display: grid; place-items: center; padding: 24px;
-  background: radial-gradient(80% 60% at 50% 0%, rgba(111,69,150,.10), transparent 60%), var(--canvas);
+  background: radial-gradient(80% 60% at 50% 0%, rgba(21,112,205,.10), transparent 60%), var(--canvas);
 }
 .login-card { width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 32px; box-shadow: var(--shadow); }
 .login-brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; color: var(--ink); margin-bottom: 22px; }
@@ -699,7 +699,7 @@ label { display: block; font-size: 13px; font-weight: 600; color: var(--ink-2); 
 .skip-link:focus, .skip-link:focus-visible { top: 12px; color: var(--on-dark); }
 main[tabindex="-1"]:focus { outline: none; }
 
-/* Keyboard focus: a visible aubergine ring. */
+/* Keyboard focus: a visible blue ring. */
 :where(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px;
 }
