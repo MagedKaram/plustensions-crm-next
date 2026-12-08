@@ -60,10 +60,11 @@ describe('Sales in the navigation', () => {
     expect(tabs.filter((t) => t.match('/sales/products/family')).map((t) => t.label)).toEqual(['Products']);
   });
 
-  it('the phone bottom bar keeps its four items for admin and accountant', () => {
-    expect(bottomItems(navFor('admin')).map((i) => i.href)).toEqual(['/', '/customers', '/accountant', '/reports/pnl']);
+  // Changed on purpose in Today v2: Today takes the place of "Needs a call" for admin and operator.
+  it('the phone bottom bar: Today replaces Needs a call for admin and operator, the accountant keeps it', () => {
+    expect(bottomItems(navFor('admin')).map((i) => i.href)).toEqual(['/', '/customers', '/today', '/reports/pnl']);
     expect(bottomItems(navFor('accountant')).map((i) => i.href)).toEqual(['/', '/customers', '/accountant', '/reports/pnl']);
-    // An operator cannot open P&L; the free fourth place goes to the first other item, the Today list.
-    expect(bottomItems(navFor('operator')).map((i) => i.href)).toEqual(['/', '/customers', '/accountant', '/today']);
+    // An operator cannot open P&L; the free fourth place goes to the first other item, Needs a call.
+    expect(bottomItems(navFor('operator')).map((i) => i.href)).toEqual(['/', '/customers', '/today', '/accountant']);
   });
 });

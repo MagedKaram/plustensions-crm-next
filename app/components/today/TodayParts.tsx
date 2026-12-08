@@ -10,24 +10,38 @@ import {
   CONTACT_OUTCOME_LABELS,
   daysAgoText,
   hasOrderHabit,
-  isMoneyReason,
   lastContactText,
-  reasonText,
+  REASON_LABELS,
+  reasonLines,
+  TODAY_RULES,
   wholeEuros,
   type ContactRecord,
+  type StatsDays,
   type SuggestedOrder,
   type TodayTask,
+  type WorkedRow,
 } from '@/lib/today-logic';
 import type { TodayStats } from '@/lib/today';
-import { dayText, orderedShare, stoppedFamilyText, tryFamilyText, usualProductText } from './format';
+import {
+  dayText,
+  isNewSalon,
+  orderedShare,
+  stoppedFamilyText,
+  tryFamilyText,
+  usualProductText,
+  workedPercent,
+  workedRowLabel,
+  workedSummaryText,
+  type WorkedDimension,
+} from './format';
 
-/** The reasons of a task, one plain line each. Only money overdue is red. */
+/** The reasons of a task, one plain line each (extra running-low products share one line). Only money overdue is red. */
 export function ReasonLines({ task, today }: { task: TodayTask; today: string }) {
   return (
     <ul className="td-reasons">
-      {task.reasons.map((reason, index) => (
-        <li key={`${reason.kind}-${index}`} className={isMoneyReason(reason) ? 'is-money' : undefined}>
-          {reasonText(reason, today)}
+      {reasonLines(task.reasons, today).map((line, index) => (
+        <li key={`${line.kind}-${index}`} className={line.money ? 'is-money' : undefined}>
+          {line.text}
         </li>
       ))}
     </ul>
@@ -39,20 +53,27 @@ function hasSuggestion(suggested: SuggestedOrder): boolean {
 }
 
 /** "Suggested order": what they usually order, what they stopped buying, and what similar salons buy. */
-export function SuggestedOrderDetails({ suggested, today }: { suggested: SuggestedOrder; today: string }) {
+export function SuggestedOrderDetails({ suggested, today, open = false }: { suggested: SuggestedOrder; today: string; open?: boolean }) {
   if (!hasSuggestion(suggested)) return null;
   const count = suggested.usual.length + suggested.stopped.length + suggested.tryFamilies.length;
+  const low = suggested.usual.filter((p) => p.runningLow).length;
   return (
-    <details className="td-suggest">
-      <summary>Suggested order <span className="muted">({count})</span></summary>
+    <details className="td-suggest" open={open}>
+      <summary>
+        Suggested order <span className="muted">({count})</span>
+        {low ? <span className="td-summary-low">{low} running low</span> : null}
+      </summary>
       <div className="td-suggest-groups">
         {suggested.usual.length ? (
           <div>
             <h4>Usually orders</h4>
             <ul>
               {suggested.usual.map((p) => (
-                <li key={p.productId ?? p.name}>
-                  <span className="strong">{p.name}</span>
+                <li key={p.productId ?? p.name} className={p.runningLow ? 'is-low' : undefined}>
+                  <span className="td-product">
+                    <span className="strong">{p.name}</span>
+                    {p.runningLow ? <span className="badge warn plain td-low">Running low</span> : null}
+                  </span>
                   {p.needsReview ? <span className="sub td-unchecked">Name not checked yet</span> : null}
                   <span className="sub">{usualProductText(p, today)}</span>
                 </li>
@@ -97,6 +118,12 @@ function habitText(task: Pick<TodayTask, 'orders' | 'usualGapDays'>): string {
   return task.orders <= 1 ? 'Only one order so far' : `Only ${task.orders} orders so far`;
 }
 
+/** "New salon" for a salon after its first order (its reorder status says little yet), else the reorder status. */
+export function TaskBadge({ task }: { task: Pick<TodayTask, 'reasons' | 'status'> }) {
+  if (isNewSalon(task)) return <span className="badge info td-new">{REASON_LABELS.new_salon}</span>;
+  return <ReorderBadge status={task.status} />;
+}
+
 /** The body of one task card (the buttons are added by TodayList). */
 export function TaskCard({ task, today }: { task: TodayTask; today: string }) {
   const last = task.lastContact;
@@ -108,7 +135,7 @@ export function TaskCard({ task, today }: { task: TodayTask; today: string }) {
           <span className="td-meta">
             {task.code ? <span className="mono">{task.code}</span> : null}
             {task.phone ? <PhoneLink phone={task.phone} className="td-phone" /> : <span className="muted">No phone</span>}
-            <ReorderBadge status={task.status} />
+            <TaskBadge task={task} />
           </span>
         </div>
         <div className="td-risk">
@@ -133,13 +160,13 @@ export function TaskCard({ task, today }: { task: TodayTask; today: string }) {
   );
 }
 
-/** Calls of the last 30 days and the orders that followed them. */
+/** Calls and messages of the last 30 (or 90) days and the orders that followed them. */
 export function StatsStrip({ stats }: { stats: TodayStats }) {
   const share = orderedShare(stats.customersOrdered, stats.customersCalled);
   return (
-    <section className="kpis td-stats" aria-label={`Calls in the last ${stats.days} days`}>
+    <section className="kpis td-stats" aria-label={`Calls and messages in the last ${stats.days} days`}>
       <CountCard
-        label={`Calls, last ${stats.days} days`}
+        label={`Calls and messages, last ${stats.days} days`}
         icon={UI.inbox}
         value={stats.calls}
         hint={
@@ -147,7 +174,7 @@ export function StatsStrip({ stats }: { stats: TodayStats }) {
             ? `${plural(stats.customersCalled, 'salon')} called${stats.snoozes ? `, ${plural(stats.snoozes, 'snooze')} not counted` : ''}`
             : stats.snoozes
               ? 'Only snoozes so far'
-              : 'No calls logged yet'
+              : `None in the last ${stats.days} days`
         }
       />
       <CountCard
@@ -161,8 +188,146 @@ export function StatsStrip({ stats }: { stats: TodayStats }) {
         label="Revenue after a call"
         icon={UI.trend}
         value={salesMoney(stats.revenue)}
-        hint={`Invoices dated up to ${stats.withinDays} days after a call, excl. VAT`}
+        hint={`Orders dated up to ${stats.withinDays} days after a call, excl. VAT, returns left out`}
       />
+    </section>
+  );
+}
+
+/** One small table of "What worked": calls per outcome / reason / person and how many were followed by an order. */
+function WorkedTable({
+  title,
+  dimension,
+  rows,
+  withinDays,
+}: {
+  title: string;
+  dimension: WorkedDimension;
+  rows: readonly WorkedRow[];
+  withinDays: number;
+}) {
+  return (
+    <div className="td-worked-table">
+      <table>
+        <caption>{title}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{dimension === 'outcome' ? 'Outcome' : dimension === 'reason' ? 'Reason' : 'Person'}</th>
+            <th scope="col" className="num">Calls</th>
+            <th scope="col" className="num">Order within {withinDays} days</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const percent = workedPercent(row.ordered, row.calls);
+            return (
+              <tr key={row.key || '(unknown)'}>
+                <th scope="row">{workedRowLabel(dimension, row.key)}</th>
+                <td className="num">{row.calls}</td>
+                <td className="num td-worked-ordered">
+                  <span>
+                    {row.ordered} <span className="muted">({percent}%)</span>
+                  </span>
+                  <span className="td-bar" aria-hidden="true">
+                    <span style={{ width: `${percent}%` }} />
+                  </span>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/**
+ * "What worked, last 30 days": calls by outcome, by reason (of the call's saved snapshot) and by person (only
+ * when more than one person logged calls), with a 30 / 90 day switch (?stats=90, also used by the strip).
+ * A disclosure under the strip, so the salons to call stay near the top; `open` when the page was asked for a
+ * stats window (the switch was used).
+ */
+export function WorkedPanel({
+  stats,
+  hrefFor,
+  open = false,
+}: {
+  stats: TodayStats;
+  hrefFor: (days: StatsDays) => string;
+  open?: boolean;
+}) {
+  const { worked } = stats;
+  const hasCalls = worked.byOutcome.length > 0;
+  return (
+    <details className="panel td-panel td-worked" open={open}>
+      <summary>
+        <span className="td-worked-title" id="today-worked-title">What worked, last {stats.days} days</span>
+        <span className="sub">{workedSummaryText(worked, stats.days)}</span>
+      </summary>
+      <div className="td-worked-bar">
+        <p className="sub">
+          Calls and messages, and how many were followed by an order (not a return) within {stats.withinDays} days.
+          Snoozes are not counted. The share at the top leaves out calls logged as {CONTACT_OUTCOME_LABELS.ordered}: they
+          took the order on the call.
+        </p>
+        <nav className="tabs" aria-label="Period of the call stats">
+          {TODAY_RULES.statsDaysOptions.map((days) => (
+            <Link key={days} className="tab" href={hrefFor(days)} aria-current={days === stats.days ? 'page' : undefined}>
+              {days} days
+            </Link>
+          ))}
+        </nav>
+      </div>
+      {hasCalls ? (
+        <>
+          <div className="td-worked-grid">
+            <WorkedTable title="By outcome" dimension="outcome" rows={worked.byOutcome} withinDays={stats.withinDays} />
+            <WorkedTable title="By reason" dimension="reason" rows={worked.byReason} withinDays={stats.withinDays} />
+            {worked.byPerson.length > 1 ? (
+              <WorkedTable title="By person" dimension="person" rows={worked.byPerson} withinDays={stats.withinDays} />
+            ) : null}
+          </div>
+          <p className="sub td-worked-note">
+            A call can have more than one reason, so the reasons can add up to more than the calls. Calls of the last{' '}
+            {stats.withinDays} days may still be followed by an order.
+          </p>
+        </>
+      ) : (
+        <p className="muted">No calls or messages logged in the last {stats.days} days.</p>
+      )}
+    </details>
+  );
+}
+
+/**
+ * The Today help on a customer page, when the salon is on today's list: the amount at risk, the same reason
+ * lines and the suggested order as its Today card (the message buttons come with the call buttons). A salon
+ * that is only off the list for now gets one line saying until when.
+ */
+export function TodayTaskHelp({ task, hidden, today }: { task: TodayTask; hidden: boolean; today: string }) {
+  if (hidden) {
+    const last = task.lastContact;
+    return (
+      <p className="td-help-off">
+        Off <Link href="/today">today&apos;s list</Link>
+        {task.hideUntil ? ` until ${dayText(task.hideUntil, today)}` : ' for now'}
+        {last ? ` (${lastContactText(last, today)})` : ''}.
+      </p>
+    );
+  }
+  return (
+    <section className="td-help" aria-labelledby="customer-today-title">
+      <div className="td-help-head">
+        <h3 id="customer-today-title">
+          On <Link href="/today">today&apos;s list</Link>
+        </h3>
+        <TaskBadge task={task} />
+        <span className="td-help-risk">
+          <span className="money">{wholeEuros(task.score)}</span> <span className="sub">at risk</span>
+        </span>
+      </div>
+      <ReasonLines task={task} today={today} />
+      <SuggestedOrderDetails suggested={task.suggested} today={today} />
     </section>
   );
 }

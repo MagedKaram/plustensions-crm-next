@@ -21,11 +21,12 @@ import { decodeRouteParam, invoiceHref } from '@/lib/invoice-detail';
 import { can } from '@/lib/permissions';
 import { getSalesCustomerProducts, isSalesSchemaMissing, type SalesCustomerProducts } from '@/lib/sales';
 import { getCurrentUser } from '@/lib/session-server';
-import { getCustomerContacts, type CustomerContacts, type SalesCustomerMatch } from '@/lib/today';
-import { CONTACTS_MISSING_TEXT } from '@/lib/today-logic';
+import { getCustomerContacts, getTodayTaskFor, type CustomerContacts, type SalesCustomerMatch } from '@/lib/today';
+import { CONTACTS_MISSING_TEXT, type TodayTask } from '@/lib/today-logic';
 import { WhatTheyBuy } from '../../components/sales/WhatTheyBuy';
-import { CustomerCallForm } from '../../components/today/CallButtons';
-import { CallLog } from '../../components/today/TodayParts';
+import { CustomerCallForm, MessageButtons } from '../../components/today/CallButtons';
+import { messageLinks } from '../../components/today/format';
+import { CallLog, TodayTaskHelp } from '../../components/today/TodayParts';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = { title: 'Customer' };
@@ -125,6 +126,23 @@ async function loadCalls(key: string, allowed: boolean): Promise<CustomerContact
   }
 }
 
+type TodayTaskOfCustomer = { task: TodayTask; hidden: boolean };
+
+/**
+ * The salon's Today task (reasons, suggested order, message), or null when it is not on today's list. Only for
+ * the one sales customer the call buttons log for. Like loadCalls it never breaks the page.
+ */
+async function loadTodayTask(customerKey: string | null, allowed: boolean): Promise<TodayTaskOfCustomer | null> {
+  if (!allowed || !customerKey) return null;
+  try {
+    const found = await getTodayTaskFor(customerKey, todayIso());
+    return found ? { task: found.task, hidden: found.hidden } : null;
+  } catch (caught) {
+    publicErrorMessage(caught, 'Could not load the Today task', 'page /customers/[key] today');
+    return null;
+  }
+}
+
 /** 'Salon Name (C2)': which sales customer a call belongs to, when the page covers more than one. */
 function matchLabel(match: Pick<SalesCustomerMatch, 'name' | 'code' | 'key'>, fallback: string): string {
   const who = match.name || fallback;
@@ -135,9 +153,21 @@ function matchLabel(match: Pick<SalesCustomerMatch, 'name' | 'code' | 'key'>, fa
 /**
  * "Calls": the logged calls of this customer and the same outcome buttons as the Today list. When the page
  * key matches several sales customers, the buttons say which one they log for; when none of them is the
- * clear match there is one set of buttons per sales customer, so the operator picks.
+ * clear match there is one set of buttons per sales customer, so the operator picks. When the salon is on
+ * today's list, the panel starts with the same help as its Today card: reasons, suggested order and the
+ * message buttons (E-mail, WhatsApp, Copy message).
  */
-function CallsPanel({ calls, name, canLog }: { calls: CustomerContacts; name: string; canLog: boolean }) {
+function CallsPanel({
+  calls,
+  name,
+  canLog,
+  todayTask,
+}: {
+  calls: CustomerContacts;
+  name: string;
+  canLog: boolean;
+  todayTask: TodayTaskOfCustomer | null;
+}) {
   const today = todayIso();
   const several = calls.matches.length > 1;
   const byKey = new Map(calls.matches.map((m) => [m.key, m]));
@@ -148,6 +178,9 @@ function CallsPanel({ calls, name, canLog }: { calls: CustomerContacts; name: st
   const targets: SalesCustomerMatch[] = chosen ? [chosen] : several ? calls.matches : [];
   if (!targets.length && !calls.contacts.length) return null;
   const showForm = targets.length > 0 && canLog;
+  // The Today help belongs to the sales customer the buttons log for (never a guess between several).
+  const help = chosen && todayTask && todayTask.task.key === chosen.key ? todayTask : null;
+  const message = help && !help.hidden ? messageLinks(help.task) : null;
   return (
     <section className="panel td-calls" aria-labelledby="customer-calls-title">
       <div className="panel-head">
@@ -157,6 +190,12 @@ function CallsPanel({ calls, name, canLog }: { calls: CustomerContacts; name: st
         </div>
         <Link className="btn quiet small" href="/today">Today&apos;s list</Link>
       </div>
+      {help ? <TodayTaskHelp task={help.task} hidden={help.hidden} today={today} /> : null}
+      {message && !showForm ? (
+        <div className="td-actions">
+          <MessageButtons links={message} customerName={help?.task.name || name} />
+        </div>
+      ) : null}
       {calls.contactsAvailable ? (
         <CallLog
           contacts={calls.contacts}
@@ -187,6 +226,7 @@ function CallsPanel({ calls, name, canLog }: { calls: CustomerContacts; name: st
               today={today}
               disabledText={calls.contactsAvailable ? null : CONTACTS_MISSING_TEXT}
               label={several ? `${chosen ? 'Logged for' : 'For'} ${matchLabel(target, name)}` : null}
+              message={target.key === chosen?.key ? message : null}
             />
           ))
         : null}
@@ -252,6 +292,8 @@ export default async function CustomerPage({ params }: { params: Params }) {
     loadSales(key, can(user.role, 'sales.view')),
     loadCalls(key, can(user.role, 'sales.view')),
   ]);
+  // Reads only this salon's rows (a few ms); needs the sales customer the call buttons log for.
+  const todayTask = await loadTodayTask(calls?.customerKey ?? null, can(user.role, 'sales.view'));
 
   return (
     <Shell
@@ -321,7 +363,7 @@ export default async function CustomerPage({ params }: { params: Params }) {
 
       <MonthlyPanel invoices={invoices} currency={currency} otherCurrencies={otherCurrencies} />
 
-      {calls ? <CallsPanel calls={calls} name={title} canLog={can(user.role, 'sales.contact')} /> : null}
+      {calls ? <CallsPanel calls={calls} name={title} canLog={can(user.role, 'sales.contact')} todayTask={todayTask} /> : null}
 
       {sales ? <WhatTheyBuy data={sales} /> : null}
 

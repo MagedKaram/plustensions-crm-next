@@ -192,11 +192,20 @@ function toSalesCustomer(row: CustomerRow, today: string): SalesCustomer | null 
  * Every customer with a counted invoice: reorder status as of `today`, revenue in the period and the
  * previous period, top family (by product revenue in the period, else all time) and CRM link.
  * Not sorted or filtered: use sortCustomers / filterByStatus from lib/sales-logic.
+ * `onlyKey`: just that sales customer_key (a $5 parameter; [] when it has no counted invoice).
  */
-export async function getSalesCustomers(period: SalesPeriod, today: string): Promise<SalesCustomer[]> {
+export async function getSalesCustomers(period: SalesPeriod, today: string, onlyKey?: string | null): Promise<SalesCustomer[]> {
   const range = salesRange(period, today);
-  const rows = await query<CustomerRow>(
-    `WITH ${SALES_CTES},
+  const one = typeof onlyKey === 'string';
+  const rows = await query<CustomerRow>(one ? CUSTOMERS_ONE_SQL : CUSTOMERS_SQL, one ? [...rangeParams(range), onlyKey] : rangeParams(range));
+  return rows.map((row) => toSalesCustomer(row, today)).filter((c): c is SalesCustomer => c !== null);
+}
+
+/** The query of getSalesCustomers; `oneKey` adds "only customer_key = $5" (constant text either way). */
+function customersSql(oneKey: boolean): string {
+  const onlyInv = oneKey ? 'WHERE inv.customer_key = $5' : '';
+  const onlyPl = oneKey ? 'WHERE pl.customer_key = $5' : '';
+  return `WITH ${SALES_CTES},
     cust AS (
       SELECT customer_key,
         array_agg(DISTINCT ${DAY('invoice_date')}) AS days,
@@ -205,17 +214,17 @@ export async function getSalesCustomers(period: SalesPeriod, today: string): Pro
         ${moneyWhere('amount', IN_PREVIOUS)} AS prev_revenue,
         ${money('amount')} AS total_revenue,
         MAX(code) AS group_code
-      FROM inv GROUP BY customer_key
+      FROM inv ${onlyInv} GROUP BY customer_key
     ),
     latest AS (
       SELECT DISTINCT ON (customer_key) customer_key, customer_name, norm_name
-      FROM inv ORDER BY customer_key, invoice_date DESC, invoice_number DESC
+      FROM inv ${onlyInv} ORDER BY customer_key, invoice_date DESC, invoice_number DESC
     ),
     fam AS (
       SELECT customer_key, family,
         SUM(line_total) FILTER (WHERE ${IN_PERIOD}) AS period_rev,
         SUM(line_total) AS all_rev
-      FROM pl GROUP BY customer_key, family
+      FROM pl ${onlyPl} GROUP BY customer_key, family
     ),
     top_family AS (
       SELECT DISTINCT ON (customer_key) customer_key, family
@@ -227,11 +236,10 @@ export async function getSalesCustomers(period: SalesPeriod, today: string): Pro
       ${crmKeySql('cust.group_code', 'latest.norm_name')} AS crm_key
     FROM cust
     JOIN latest ON latest.customer_key = cust.customer_key
-    LEFT JOIN top_family ON top_family.customer_key = cust.customer_key`,
-    rangeParams(range),
-  );
-  return rows.map((row) => toSalesCustomer(row, today)).filter((c): c is SalesCustomer => c !== null);
+    LEFT JOIN top_family ON top_family.customer_key = cust.customer_key`;
 }
+const CUSTOMERS_SQL = customersSql(false);
+const CUSTOMERS_ONE_SQL = customersSql(true);
 
 // ---------------------------------------------------------------------------------------------
 // One customer: what they buy

@@ -16,10 +16,15 @@
 --   stopped      regular, then nothing for the last 4 to 10 months
 --   new          first order 2 to 5 months ago
 --   family_drop  regular, but stopped buying one product family ~6 months ago (one switched family)
+--   one_order    a single order 30 or 48 days ago (the Today list's "New salon" reason). Built in step 5b
+--                with fixed lines and invoice numbers 99000+, outside the random stream, so adding them did
+--                not change any other salon's data.
 -- Lines: 3 to 10 products per invoice from the salon's usual products, sometimes a return (negative
 -- quantity) or a product that still needs review, and "VERZENDEN KOSTEN" (is_product false) on small orders.
 -- CRM invoices: the customer page is built from the invoices table, so the last 12 months of each salon
 -- (or its last 2 invoices when it stopped earlier) are copied there too, marked admin_notes = 'dev-seed'.
+-- Phones: a few salons get an invented customer_phone (unallocated 06-00 / 010-000 numbers) in different
+-- shapes, plus one field with two numbers (no WhatsApp link), so the Today list's WhatsApp button shows locally.
 
 DO $seed$
 DECLARE
@@ -37,6 +42,7 @@ DECLARE
   v_net       NUMERIC;
   v_fav       TEXT[];
   v_ship      NUMERIC := 12.50;
+  v_num       INT := 99000;
 BEGIN
   PERFORM setseed(0.4242);
 
@@ -167,8 +173,15 @@ BEGIN
     ('DEV1029', 'Salon Kapwerk',             'Emmen',      'family_drop', 590, NULL, 24, 36, NULL, NULL, NULL,  5, '{cream,oxi,care,bleach}', 'MOOD COLOR CREAM', 170, NULL),
     ('DEV1030', 'Haarstudio Puur',           'Roermond',   'family_drop', 585, NULL, 25, 38, NULL, NULL, NULL, 15, '{cream,oxi,care}',        'COLOR PROTECT SHAMPOO', 200, NULL);
 
+  -- one_order: a single order, fixed products (fav), see step 5b. Not in the random loops below.
+  INSERT INTO seed_salons (code, name, town, profile, start_ago, stop_ago, imin, imax, discount, mix, fav) VALUES
+    ('DEV1031', 'Salon Eerste Kleur',        'Lelystad',   'one_order',    30, NULL, 0, 0, 10, '{cream,oxi,care}',
+       ARRAY['MOOD COLOR CREAM 6/0', 'MOOD COLOR CREAM 7/0', 'MOOD COLOR CREAM 8/43', 'OXI 20 VOL 1000ML', 'COLOR PROTECT SHAMPOO 1000ML']),
+    ('DEV1032', 'Kapsalon Nieuwe Start',     'Zeist',      'one_order',    48, NULL, 0, 0,  5, '{color100,oxi,bleach}',
+       ARRAY['MOOD COLOR 100ML 7/0', 'MOOD COLOR 100ML 8/0', 'OXI 30 VOL 1000ML', 'MOOD BLEACHING POWDER 500G']);
+
   -- Usual products of each salon
-  FOR s IN SELECT * FROM seed_salons ORDER BY code LOOP
+  FOR s IN SELECT * FROM seed_salons WHERE profile <> 'one_order' ORDER BY code LOOP
     v_fav := ARRAY[]::TEXT[];
     IF 'cream' = ANY (s.mix) THEN
       v_fav := v_fav || ARRAY(SELECT name FROM seed_products WHERE kind = 'cream' ORDER BY random() LIMIT 5 + floor(random() * 5)::int);
@@ -199,7 +212,7 @@ BEGIN
   -- 4. Order dates -----------------------------------------------------------------------------------
   CREATE TEMP TABLE seed_orders (code TEXT NOT NULL, invoice_date DATE NOT NULL) ON COMMIT DROP;
 
-  FOR s IN SELECT * FROM seed_salons ORDER BY code LOOP
+  FOR s IN SELECT * FROM seed_salons WHERE profile <> 'one_order' ORDER BY code LOOP
     d := today - s.start_ago;
     LOOP
       -- no invoices on Saturday or Sunday
@@ -306,6 +319,45 @@ BEGIN
     WHERE invoice_number = o.invoice_number;
   END LOOP;
 
+  -- 5b. one_order salons: one invoice each, fixed quantities (no random(), so the data above is unchanged)
+  FOR s IN SELECT * FROM seed_salons WHERE profile = 'one_order' ORDER BY code LOOP
+    d := today - s.start_ago;
+    IF extract(isodow FROM d) = 6 THEN d := d + 2; ELSIF extract(isodow FROM d) = 7 THEN d := d + 1; END IF;
+    INSERT INTO sales_invoices (invoice_number, invoice_date, customer_code, customer_name, line_count, checks_ok,
+                                source, source_ref, extracted_at)
+    VALUES (v_num::text, d, s.code, s.name, 0, true, 'flow', 'dev-seed', d::timestamp + interval '10 hours');
+    v_line := 0;
+    FOR p IN SELECT sp.* FROM seed_products sp WHERE sp.name = ANY (s.fav) ORDER BY sp.ord LOOP
+      v_qty := CASE p.kind WHEN 'cream' THEN 6 WHEN 'color100' THEN 6 WHEN 'demi' THEN 3 WHEN 'oxi' THEN 2
+                           WHEN 'bleach' THEN 1 ELSE 2 END;
+      v_line := v_line + 1;
+      v_unit := round(p.list_price * (1 - s.discount / 100), 2);
+      INSERT INTO sales_invoice_lines (invoice_number, line_no, raw_name, product_id, quantity, list_price, discount_pct,
+                                       unit_net_price, line_total, is_product)
+      SELECT v_num::text, v_line, p.name, pr.id, v_qty, p.list_price, s.discount, v_unit, round(v_qty * v_unit, 2), true
+      FROM products pr WHERE pr.name = p.name;
+    END LOOP;
+    SELECT COALESCE(sum(line_total), 0) INTO v_net FROM sales_invoice_lines WHERE invoice_number = v_num::text;
+    IF v_net < 175 THEN
+      v_line := v_line + 1;
+      INSERT INTO sales_invoice_lines (invoice_number, line_no, raw_name, product_id, quantity, list_price, discount_pct,
+                                       unit_net_price, line_total, is_product)
+      VALUES (v_num::text, v_line, 'VERZENDEN KOSTEN', NULL, 1, v_ship, 0, v_ship, v_ship, false);
+    END IF;
+    SELECT COALESCE(sum(round(quantity * list_price, 2)), 0), COALESCE(sum(line_total), 0)
+      INTO v_gross, v_net
+    FROM sales_invoice_lines WHERE invoice_number = v_num::text;
+    UPDATE sales_invoices SET
+      subtotal_before_discount = v_gross,
+      discount_amount          = v_gross - v_net,
+      total_excl_vat           = v_net,
+      vat_amount               = round(v_net * 0.21, 2),
+      total_incl_vat           = v_net + round(v_net * 0.21, 2),
+      line_count               = v_line
+    WHERE invoice_number = v_num::text;
+    v_num := v_num + 1;
+  END LOOP;
+
   -- a few reads whose checks did not pass (they still count, the page can show them)
   UPDATE sales_invoices SET checks_ok = false, check_notes = 'Sum of lines differs from the invoice total by 0.01'
   WHERE source_ref = 'dev-seed' AND invoice_number IN ('90017', '90233', '90388');
@@ -345,6 +397,16 @@ BEGIN
        OR (si.last_date < today - 365 AND si.recent_rank <= 2)
   ) x
   ORDER BY x.invoice_number;
+
+  -- 7. Invented phone numbers in the shapes the CRM sees (+31, 0031, 06, 0xx), one field with two numbers
+  UPDATE invoices SET customer_phone = CASE customer_code
+      WHEN 'DEV1001' THEN '+31 (0)6 0000 0001'
+      WHEN 'DEV1014' THEN '06-00000014 / 010-0000014'
+      WHEN 'DEV1017' THEN '06 00000017'
+      WHEN 'DEV1029' THEN '0031 10 000 0029'
+      WHEN 'DEV1031' THEN '010-0000031'
+    END
+  WHERE admin_notes = 'dev-seed' AND customer_code IN ('DEV1001', 'DEV1014', 'DEV1017', 'DEV1029', 'DEV1031');
 END
 $seed$;
 
