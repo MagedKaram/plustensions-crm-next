@@ -48,6 +48,7 @@ Section 7 lists the inconsistencies found while writing this document and their 
 | `app/api/tax/upload/route.ts` | `POST N8N_UPLOAD_WEBHOOK_URL` (multipart) | upload intake (no export in the repo, 2.4) | `accounting.upload` |
 | none (Mollie calls it) | `POST /webhook/mollie-payment-status` | Mollie v12 | - |
 | none (Telegram) | main v43 forwards Telegram reminder buttons to `/webhook/invoice-reminder-action` | main v43 -> reminder v9 | - |
+| `app/api/today/digest/route.ts` (GET, called BY n8n) | n8n calls `GET {CRM_PUBLIC_URL}/api/today/digest` (2.7) | Today Digest v1 (`n8n json/today/`, not deployed) | none: header `X-Digest-Secret` |
 
 The CRM never calls n8n for `PATCH /api/invoices/[invoiceNumber]` (mark a stuck `sending` invoice as sent) or for
 the accountant hand-off: those write the database directly (section 3, section 4).
@@ -64,7 +65,8 @@ rewritten.
 | Variable | Read in | Use |
 |---|---|---|
 | `N8N_BASE_URL` | `lib/n8n.ts`, `lib/delete-everywhere.ts` | Base for the reminder URL (required), and fallback base for both delete URLs |
-| `REMINDER_WEBHOOK_SECRET` | `lib/n8n.ts` | Header `X-Reminder-Secret` of the reminder call only; trimmed, must be >= 16 chars |
+| `REMINDER_WEBHOOK_SECRET` | `lib/n8n.ts`, `lib/today-digest.ts` | Header `X-Reminder-Secret` of the reminder call; trimmed, must be >= 16 chars. Also the secret n8n sends as `X-Digest-Secret` to `GET /api/today/digest` (2.7; missing, short or `change-this...` = 503) |
+| `CRM_PUBLIC_URL` | `lib/public-url.ts`, `lib/origin.ts`, `lib/today-digest.ts` | Public CRM origin. The Today digest builds its Telegram links from it (no links when unset) |
 | `N8N_WEBHOOK_TOKEN` | `lib/n8n.ts`, `lib/delete-everywhere.ts`, `app/api/tax/upload/route.ts` | Header `X-CRM-Token` for customer delete, accounting delete and upload. Trimmed and required (500 when empty) by both deletes; sent untrimmed, `''` when unset, by the upload |
 | `N8N_CUSTOMER_DELETE_WEBHOOK_URL` (legacy `N8N_DELETE_INVOICE_WEBHOOK_URL`) | `lib/n8n.ts` `customerDeleteUrl()` | Customer delete URL; else `N8N_BASE_URL + /webhook/invoice-delete-everywhere` |
 | `N8N_ACCOUNTING_DELETE_WEBHOOK_URL` | `lib/delete-everywhere.ts` | Accounting delete URL; else `N8N_BASE_URL + /webhook/crm-delete-accounting-record` |
@@ -346,6 +348,21 @@ Shared-state effects:
 main v43 has no webhook (only `📥 Telegram Trigger`). Its contracts with the CRM are the `invoices` rows it writes
 (section 4), its `invoice_events` row (section 3), and forwarding Telegram reminder buttons to 2.1. `🧱 Check Schema +
 Purge Expired` raises an error unless `001_phase1` **and** `002_phase3` are recorded.
+
+### 2.7 Today digest (Today Digest v1) - n8n calls the CRM
+
+The only call in this direction. `n8n json/today/Today Digest v1.json` (inactive, not imported): schedule
+`0 30 8 * * 1-5` (workflow timezone Europe/Amsterdam) -> `GET {$env.CRM_PUBLIC_URL}/api/today/digest` with header
+`X-Digest-Secret: {$env.REMINDER_WEBHOOK_SECRET}` -> IF `count > 0` -> Telegram sendMessage to `$env.ADMIN_CHAT_ID`
+(credential "Telegram account", `parse_mode` HTML, text = `$json.text` as sent, not escaped again).
+`settings.errorWorkflow = tlq1t5NfS1VcowDT`.
+
+| | |
+|---|---|
+| Auth | No session: `middleware.ts` lets exactly `GET /api/today/digest` through (other methods and sub-paths still need a session). The route compares `X-Digest-Secret` with `REMINDER_WEBHOOK_SECRET` in constant time (`safeEqual`). |
+| Answers | 503 `{error}` while the CRM secret is missing, < 16 chars or `change-this...`; 401 `{error: "Unauthorized"}` for a missing or wrong header; 500 `{error: "... (ref <id>)"}` on a database error; 200 otherwise. Always `Cache-Control: no-store`. Read only. |
+| 200 body | `{ date, count, atRisk, top: [{ name, code, reasons: [text], value, href }] (max 5), text }`. `reasons` = the card's reason lines (more running-low products share one "Also running low: ..." line); `count` = visible salons on today's list (same as the nav badge); `href` absolute from `CRM_PUBLIC_URL`, else the relative path; `text` = Telegram HTML, every value escaped (`& < > "`), no emoji or U+FE0F. Without the sales tables: `count: 0`. |
+| n8n env | `CRM_PUBLIC_URL` (new for n8n: no other flow knows the CRM URL; unset = `https://crm-host-not-set.invalid`, which fails into the error workflow), `REMINDER_WEBHOOK_SECRET`, `ADMIN_CHAT_ID`. |
 
 ---
 

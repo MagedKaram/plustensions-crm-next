@@ -4,7 +4,7 @@
 //
 //   node db/dev/run-sql.mjs db/dev/base-schema.sql db/migrations/001_phase1.sql ...
 //   node db/dev/run-sql.mjs --migrate     base schema + every migration not yet in schema_migrations
-//                                         (003 and 004 always: they are idempotent) + db/dev/seed-sales.sql
+//                                         (003, 004 and 005 always: they are idempotent) + db/dev/seed-sales.sql
 
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -45,7 +45,12 @@ async function main() {
       files = ['db/dev/base-schema.sql'];
       if (!done.has('001_phase1')) files.push('db/migrations/001_phase1.sql');
       if (!done.has('002_phase3')) files.push('db/migrations/002_phase3.sql');
-      files.push('db/migrations/003_sales_lines.sql', 'db/migrations/004_customer_contacts.sql', 'db/dev/seed-sales.sql');
+      files.push(
+        'db/migrations/003_sales_lines.sql',
+        'db/migrations/004_customer_contacts.sql',
+        'db/migrations/005_contact_messaged.sql',
+        'db/dev/seed-sales.sql',
+      );
     }
     if (!files.length) throw new Error('Give one or more .sql files, or --migrate.');
     for (const file of files) {

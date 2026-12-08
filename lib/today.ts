@@ -1,5 +1,6 @@
 // The "Today" list data (server only: uses the database): which salons to call today and why, their last
-// logged call, the stats of the last 30 days, and the call log itself (table customer_contacts, migration 004).
+// logged call, the stats of the last 30 (or 90) days, and the call log itself (table customer_contacts,
+// migration 004; the outcome 'messaged' needs 005, see MESSAGED_MISSING_TEXT).
 //
 // Sales numbers come from the same CTEs as the sales pages (lib/sales.ts SALES_CTES, counted invoices
 // only); every rule lives in lib/today-logic.ts. Every value from the request is a $n parameter; the SQL
@@ -33,6 +34,8 @@ import {
 import {
   buildTodayTasks,
   CONTACTS_MISSING_TEXT,
+  groupWorkedRows,
+  MESSAGED_MISSING_TEXT,
   hideUntilFor,
   isContactOutcome,
   noAnswerStreak,
@@ -44,7 +47,10 @@ import {
   type CustomerCrm,
   type OrderDay,
   type ProductDayLine,
+  type StatsDays,
   type TodayTask,
+  type WorkedQueryRow,
+  type WorkedStats,
 } from './today-logic';
 
 export type { ContactRecord, TodayTask } from './today-logic';
@@ -53,9 +59,9 @@ export type { ContactRecord, TodayTask } from './today-logic';
 // Types
 // ---------------------------------------------------------------------------------------------
 
-/** Calls of the last TODAY_RULES.statsDays days and the orders that followed them. */
+/** Calls of the last `days` days (30, or 90 with ?stats=90) and the orders that followed them. */
 export type TodayStats = {
-  /** Window of the stats (30) and of "ordered after the call" (14), in days. */
+  /** Window of the stats (30 or 90) and of "ordered after the call" (14), in days. */
   days: number;
   withinDays: number;
   /** Calls logged (every outcome except snoozed). */
@@ -64,10 +70,15 @@ export type TodayStats = {
   snoozes: number;
   /** Customers with a logged call (any outcome except snoozed). */
   customersCalled: number;
-  /** Of those, customers with a counted invoice dated 0..14 days after a call day. */
+  /** Of those, customers with a real order (a day with a positive invoice total, not a return) 0..14 days after a call day. */
   customersOrdered: number;
-  /** Revenue excl. VAT of those invoices (each invoice once). */
+  /** Revenue excl. VAT of those order days (each customer day once; a return on the same day is netted). */
   revenue: number;
+  /**
+   * "What worked": calls (snoozes left out) and how many were followed by an order, by outcome, by reason kind
+   * of the call's snapshot and by person. Show byPerson only when it has more than one row.
+   */
+  worked: WorkedStats;
 };
 
 export type TodayData = {
@@ -125,6 +136,22 @@ export type LoggedContact = {
 export function isContactsTableMissing(error: unknown): boolean {
   const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
   return code === '42P01';
+}
+
+/** Name of the outcome CHECK constraint (migration 004 left it to Postgres, 005 names it explicitly). */
+export const OUTCOME_CONSTRAINT = 'customer_contacts_outcome_check';
+
+/**
+ * Postgres check_violation (23514) of the outcome CHECK: the database has 004 but not 005, so it refuses
+ * 'messaged'. Another constraint (the note length) is not this; a 23514 without a constraint name is taken as
+ * this one only when its message names the outcome check.
+ */
+export function isOutcomeCheckViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { code, constraint, message } = error as { code?: unknown; constraint?: unknown; message?: unknown };
+  if (code !== '23514') return false;
+  if (typeof constraint === 'string' && constraint) return constraint === OUTCOME_CONSTRAINT;
+  return typeof message === 'string' && message.includes(OUTCOME_CONSTRAINT);
 }
 
 /**
@@ -192,18 +219,27 @@ function toContact(row: ContactRow): ContactRecord | null {
   };
 }
 
-const ORDER_DAYS_SQL = `WITH ${SALES_CTES}
-    SELECT customer_key, ${DAY('invoice_date')} AS day, COALESCE(ROUND(SUM(amount), 2), 0)::float8 AS amount
-    FROM inv
-    GROUP BY customer_key, invoice_date`;
+// Each list query has a second, constant variant for one customer (getTodayTasks onlyKey: the snapshot of a
+// logged call, the customer page). The key is always a parameter, the next free one after the query's own.
 
-const PRODUCT_DAYS_SQL = `WITH ${SALES_CTES}
+// One customer: $5 = sales customer_key.
+const orderDaysSql = (oneKey: boolean) => `WITH ${SALES_CTES}
+    SELECT customer_key, ${DAY('invoice_date')} AS day, COALESCE(ROUND(SUM(amount), 2), 0)::float8 AS amount
+    FROM inv ${oneKey ? 'WHERE inv.customer_key = $5' : ''}
+    GROUP BY customer_key, invoice_date`;
+const ORDER_DAYS_SQL = orderDaysSql(false);
+const ORDER_DAYS_ONE_SQL = orderDaysSql(true);
+
+// One customer: $5 = sales customer_key.
+const productDaysSql = (oneKey: boolean) => `WITH ${SALES_CTES}
     SELECT customer_key, ${DAY('invoice_date')} AS day, product_id, product_name, MAX(family) AS family,
       COALESCE(ROUND(SUM(quantity), 3), 0)::float8 AS quantity,
       COALESCE(ROUND(SUM(line_total), 2), 0)::float8 AS revenue,
       COALESCE(bool_or(needs_review), false) AS needs_review
-    FROM pl
+    FROM pl ${oneKey ? 'WHERE pl.customer_key = $5' : ''}
     GROUP BY customer_key, invoice_date, product_id, product_name`;
+const PRODUCT_DAYS_SQL = productDaysSql(false);
+const PRODUCT_DAYS_ONE_SQL = productDaysSql(true);
 
 /**
  * CRM facts per sales customer. A CRM invoice belongs to the sales customer with the same customer code.
@@ -211,9 +247,10 @@ const PRODUCT_DAYS_SQL = `WITH ${SALES_CTES}
  * another: exactly one sales customer has that name, and when the CRM invoice has a code of its own, that
  * sales customer has no code (a coded sales customer with another code is a different salon).
  * Overdue amounts are EUR only (never added across currencies); other currencies are counted.
- * $5 = the reminder limit of the "needs a call" set (lib/accountant.ts).
+ * $5 = the reminder limit of the "needs a call" set (lib/accountant.ts); one customer: $6 = its sales key.
+ * Phone and e-mail: the latest non-empty value on the customer's invoices.
  */
-async function crmSql(): Promise<string> {
+async function crmSql(oneKey = false): Promise<string> {
   const columns = await invoiceOptionalColumns();
   const handoff = columns.accountantHandoffAt ? 'i.accountant_handoff_at IS NULL' : 'true';
   const phone = columns.customerPhone ? `NULLIF(btrim(i.customer_phone), '')` : 'NULL::text';
@@ -239,6 +276,7 @@ async function crmSql(): Promise<string> {
         (lower(COALESCE(i.status, '')) = 'pending' AND COALESCE(i.reminder_count, 0) >= $5
           AND NOT ${noEmailExpression(columns)} AND ${handoff}) AS needs_call,
         ${phone} AS phone,
+        NULLIF(btrim(i.customer_email), '') AS email,
         ${invoiceDateExpression(columns)} AS sort_at
       FROM invoices i
       LEFT JOIN code_keys ck ON ck.code = NULLIF(btrim(i.customer_code), '')
@@ -251,24 +289,40 @@ async function crmSql(): Promise<string> {
       array_agg(DISTINCT currency_group ORDER BY currency_group) FILTER (WHERE is_overdue AND currency_group <> 'EUR') AS other_currencies,
       COALESCE(MAX(reminder_count) FILTER (WHERE is_overdue OR needs_call), 0)::int AS reminders,
       COALESCE(bool_or(needs_call), false) AS needs_call,
-      (array_agg(phone ORDER BY sort_at DESC NULLS LAST, invoice_number DESC) FILTER (WHERE phone IS NOT NULL))[1] AS phone
+      (array_agg(phone ORDER BY sort_at DESC NULLS LAST, invoice_number DESC) FILTER (WHERE phone IS NOT NULL))[1] AS phone,
+      (array_agg(email ORDER BY sort_at DESC NULLS LAST, invoice_number DESC) FILTER (WHERE email IS NOT NULL))[1] AS email
     FROM crm_inv
-    WHERE customer_key IS NOT NULL
+    WHERE customer_key IS NOT NULL${oneKey ? ' AND customer_key = $6' : ''}
     GROUP BY customer_key`;
 }
 
-// $5 = contacts per customer.
-const CONTACTS_SQL = `WITH ${SALES_CTES}, ${CALL_LOG_CTE}
+// $5 = contacts per customer; one customer: $6 = its (current) sales key.
+const contactsSql = (oneKey: boolean) => `WITH ${SALES_CTES}, ${CALL_LOG_CTE}
     SELECT ${CONTACT_COLUMNS}
     FROM (
       SELECT *, row_number() OVER (PARTITION BY current_key ORDER BY created_at DESC, id DESC) AS rn
       FROM call_log
     ) c
-    WHERE c.rn <= $5
+    WHERE c.rn <= $5${oneKey ? ' AND c.current_key = $6' : ''}
     ORDER BY c.current_key, c.created_at DESC, c.id DESC`;
+const CONTACTS_SQL = contactsSql(false);
+const CONTACTS_ONE_SQL = contactsSql(true);
+
+/**
+ * CTE `paid_days` (needs SALES_CTES): the real orders, one row per customer and invoice day with a positive
+ * total (the invoices of a day added up), like positiveOrderDays in lib/today-logic. Returns and credit notes
+ * are counted invoices with a negative total, so a call followed only by a return is not "followed by an
+ * order", and a return does not lower the revenue after a call.
+ */
+const PAID_DAYS_CTE = `paid_days AS (
+      SELECT customer_key, invoice_date AS day, SUM(amount) AS amount
+      FROM inv
+      GROUP BY customer_key, invoice_date
+      HAVING SUM(amount) > 0
+    )`;
 
 // $5 = today, $6 = stats days, $7 = days after a call an invoice still counts.
-const STATS_SQL = `WITH ${SALES_CTES}, ${CALL_LOG_CTE},
+const STATS_SQL = `WITH ${SALES_CTES}, ${CALL_LOG_CTE}, ${PAID_DAYS_CTE},
     recent AS (
       SELECT current_key AS customer_key, outcome, (created_at AT TIME ZONE '${CRM_TIME_ZONE}')::date AS day
       FROM call_log
@@ -276,16 +330,50 @@ const STATS_SQL = `WITH ${SALES_CTES}, ${CALL_LOG_CTE},
     ),
     called AS (SELECT DISTINCT customer_key, day FROM recent WHERE outcome <> 'snoozed'),
     won AS (
-      SELECT DISTINCT inv.invoice_number, inv.customer_key, inv.amount
-      FROM inv
-      JOIN called ON called.customer_key = inv.customer_key
-        AND inv.invoice_date >= called.day AND inv.invoice_date <= called.day + $7::int
+      SELECT DISTINCT paid_days.customer_key, paid_days.day, paid_days.amount
+      FROM paid_days
+      JOIN called ON called.customer_key = paid_days.customer_key
+        AND paid_days.day >= called.day AND paid_days.day <= called.day + $7::int
     )
     SELECT (SELECT COUNT(*) FROM recent WHERE outcome <> 'snoozed')::int AS calls,
       (SELECT COUNT(*) FROM recent WHERE outcome = 'snoozed')::int AS snoozes,
       (SELECT COUNT(DISTINCT customer_key) FROM called)::int AS customers_called,
       (SELECT COUNT(DISTINCT customer_key) FROM won)::int AS customers_ordered,
       (SELECT COALESCE(ROUND(SUM(amount), 2), 0) FROM won)::float8 AS revenue`;
+
+/**
+ * "What worked": the calls of the window (snoozes left out) grouped three ways in one query, by outcome, by
+ * reason kind of the contact's snapshot ('none' when it has none; a call counts once per reason) and by
+ * person (created_by, '' when unknown). `ordered` = calls followed by a real order of that customer (a
+ * paid_days day, so not a return or credit note) dated call day .. call day + $7 (same rule as the totals).
+ * $5 = today, $6 = stats days, $7 = days after a call an invoice still counts.
+ */
+const WORKED_SQL = `WITH ${SALES_CTES}, ${CALL_LOG_CTE}, ${PAID_DAYS_CTE},
+    calls AS (
+      SELECT id, current_key AS customer_key, outcome, created_by, reasons,
+        (created_at AT TIME ZONE '${CRM_TIME_ZONE}')::date AS day
+      FROM call_log
+      WHERE (created_at AT TIME ZONE '${CRM_TIME_ZONE}')::date > $5::date - $6::int AND outcome <> 'snoozed'
+    ),
+    won AS (
+      SELECT DISTINCT calls.id
+      FROM calls
+      JOIN paid_days ON paid_days.customer_key = calls.customer_key
+        AND paid_days.day >= calls.day AND paid_days.day <= calls.day + $7::int
+    ),
+    rated AS (
+      SELECT calls.outcome, calls.created_by, calls.reasons, (won.id IS NOT NULL) AS ordered
+      FROM calls LEFT JOIN won ON won.id = calls.id
+    )
+    SELECT 'outcome' AS dim, outcome AS key, COUNT(*)::int AS calls, COUNT(*) FILTER (WHERE ordered)::int AS ordered
+    FROM rated GROUP BY outcome
+    UNION ALL
+    SELECT 'reason', COALESCE(r.kind, 'none'), COUNT(*)::int, COUNT(*) FILTER (WHERE rated.ordered)::int
+    FROM rated LEFT JOIN LATERAL unnest(rated.reasons) AS r(kind) ON true
+    GROUP BY COALESCE(r.kind, 'none')
+    UNION ALL
+    SELECT 'person', COALESCE(created_by, ''), COUNT(*)::int, COUNT(*) FILTER (WHERE ordered)::int
+    FROM rated GROUP BY COALESCE(created_by, '')`;
 
 function groupBy<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[]> {
   const map = new Map<string, T[]>();
@@ -309,10 +397,18 @@ function emptyToday(today: string, salesAvailable: boolean, contactsAvailable: b
 export type TodayOptions = {
   /** Also return the hidden tasks themselves (else only hiddenCount). */
   includeHidden?: boolean;
-  /** False: skip the 30-day stats query (stats = null). Default true. */
+  /** False: skip the stats queries (stats = null). Default true. */
   withStats?: boolean;
+  /** Window of the stats in days: 30 (default) or 90 (parseStatsDays of ?stats=). */
+  statsDays?: StatsDays;
   /** False: skip "Usually orders" and "Try" in the suggested order. Default true. */
   withSuggestions?: boolean;
+  /**
+   * Only this sales customer_key (constant SQL, the key a parameter). The reasons, score and "Usually orders"
+   * are the same as in the full list; "Try" is empty (it compares with every other customer) and the stats
+   * are not loaded.
+   */
+  onlyKey?: string;
 };
 
 /**
@@ -321,11 +417,15 @@ export type TodayOptions = {
  */
 export async function getTodayTasks(today: string, opts: TodayOptions = {}): Promise<TodayData> {
   const params = rangeParams(salesRange('12m', today));
-  const withStats = opts.withStats !== false;
+  const one = typeof opts.onlyKey === 'string';
+  const onlyKey = opts.onlyKey ?? '';
+  const withStats = opts.withStats !== false && !one;
+  const statsDays = opts.statsDays ?? TODAY_RULES.statsDays;
+  const statsParams = [...params, today, statsDays, TODAY_RULES.orderedWithinDays];
   type StatsRow = { calls: number; snoozes: number; customers_called: number; customers_ordered: number; revenue: number };
-  const [customersR, ordersR, linesR, crmR, contactsR, statsR] = await Promise.allSettled([
-    getSalesCustomers('12m', today),
-    query<{ customer_key: string; day: string; amount: number }>(ORDER_DAYS_SQL, params),
+  const [customersR, ordersR, linesR, crmR, contactsR, statsR, workedR] = await Promise.allSettled([
+    one ? getSalesCustomers('12m', today, onlyKey) : getSalesCustomers('12m', today),
+    query<{ customer_key: string; day: string; amount: number }>(one ? ORDER_DAYS_ONE_SQL : ORDER_DAYS_SQL, one ? [...params, onlyKey] : params),
     query<{
       customer_key: string;
       day: string;
@@ -335,8 +435,8 @@ export async function getTodayTasks(today: string, opts: TodayOptions = {}): Pro
       quantity: number;
       revenue: number;
       needs_review: boolean | null;
-    }>(PRODUCT_DAYS_SQL, params),
-    crmSql().then((sql) =>
+    }>(one ? PRODUCT_DAYS_ONE_SQL : PRODUCT_DAYS_SQL, one ? [...params, onlyKey] : params),
+    crmSql(one).then((sql) =>
       query<{
         customer_key: string;
         overdue_amount: number;
@@ -346,12 +446,15 @@ export async function getTodayTasks(today: string, opts: TodayOptions = {}): Pro
         reminders: number;
         needs_call: boolean;
         phone: string | null;
-      }>(sql, [...params, maxCustomerReminders()]),
+        email: string | null;
+      }>(sql, one ? [...params, maxCustomerReminders(), onlyKey] : [...params, maxCustomerReminders()]),
     ),
-    query<ContactRow>(CONTACTS_SQL, [...params, TODAY_RULES.contactsPerCustomer]),
-    withStats
-      ? query<StatsRow>(STATS_SQL, [...params, today, TODAY_RULES.statsDays, TODAY_RULES.orderedWithinDays])
-      : Promise.resolve<StatsRow[]>([]),
+    query<ContactRow>(
+      one ? CONTACTS_ONE_SQL : CONTACTS_SQL,
+      one ? [...params, TODAY_RULES.contactsPerCustomer, onlyKey] : [...params, TODAY_RULES.contactsPerCustomer],
+    ),
+    withStats ? query<StatsRow>(STATS_SQL, statsParams) : Promise.resolve<StatsRow[]>([]),
+    withStats ? query<WorkedQueryRow>(WORKED_SQL, statsParams) : Promise.resolve<WorkedQueryRow[]>([]),
   ]);
 
   // The call log is optional (migration 004): a missing table only disables the buttons and the stats.
@@ -368,6 +471,7 @@ export async function getTodayTasks(today: string, opts: TodayOptions = {}): Pro
     }
   }
   if (statsR.status === 'rejected' && !isContactsTableMissing(statsR.reason)) throw statsR.reason;
+  if (workedR.status === 'rejected' && !isContactsTableMissing(workedR.reason)) throw workedR.reason;
 
   // Narrowed above: every one of these is fulfilled here.
   const value = <T,>(r: PromiseSettledResult<T>): T => (r as PromiseFulfilledResult<T>).value;
@@ -394,6 +498,7 @@ export async function getTodayTasks(today: string, opts: TodayOptions = {}): Pro
       r.customer_key,
       {
         phone: r.phone,
+        email: r.email ?? null,
         overdueAmount: Number(r.overdue_amount) || 0,
         overdueInvoices: Number(r.overdue_invoices) || 0,
         overdueOtherInvoices: Number(r.overdue_other_invoices) || 0,
@@ -419,7 +524,7 @@ export async function getTodayTasks(today: string, opts: TodayOptions = {}): Pro
     withSuggestions: opts.withSuggestions !== false,
   });
 
-  const statsAvailable = withStats && contactsAvailable && statsR.status === 'fulfilled';
+  const statsAvailable = withStats && contactsAvailable && statsR.status === 'fulfilled' && workedR.status === 'fulfilled';
   const s = statsR.status === 'fulfilled' ? statsR.value[0] : undefined;
   return {
     today,
@@ -432,13 +537,14 @@ export async function getTodayTasks(today: string, opts: TodayOptions = {}): Pro
     stats:
       statsAvailable
         ? {
-            days: TODAY_RULES.statsDays,
+            days: statsDays,
             withinDays: TODAY_RULES.orderedWithinDays,
             calls: Number(s?.calls) || 0,
             snoozes: Number(s?.snoozes) || 0,
             customersCalled: Number(s?.customers_called) || 0,
             customersOrdered: Number(s?.customers_ordered) || 0,
             revenue: cents(Number(s?.revenue) || 0),
+            worked: groupWorkedRows(workedR.status === 'fulfilled' ? workedR.value : []),
           }
         : null,
   };
@@ -450,6 +556,25 @@ export async function getTodayTasks(today: string, opts: TodayOptions = {}): Pro
  */
 export async function countTodayTasks(today: string): Promise<number> {
   return (await getTodayTasks(today, { withStats: false, withSuggestions: false })).tasks.length;
+}
+
+/**
+ * The Today task of one sales customer (for the customer page: the same reasons, suggested order and message
+ * buttons as the Today card), or null when the salon is not on today's list. `hidden` tells a salon that is
+ * only off the list because a call was logged or snoozed. Only this customer's rows are read, so "Try" is
+ * empty. Throws like getTodayTasks; null without the sales tables.
+ */
+export async function getTodayTaskFor(
+  customerKey: string,
+  today: string,
+): Promise<{ task: TodayTask; hidden: boolean; contactsAvailable: boolean } | null> {
+  const key = String(customerKey ?? '').trim();
+  if (!key || key.length > 300) return null;
+  const data = await getTodayTasks(today, { includeHidden: true, withStats: false, onlyKey: key });
+  const visible = data.tasks.find((t) => t.key === key);
+  if (visible) return { task: visible, hidden: false, contactsAvailable: data.contactsAvailable };
+  const hidden = data.hidden.find((t) => t.key === key);
+  return hidden ? { task: hidden, hidden: true, contactsAvailable: data.contactsAvailable } : null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -551,12 +676,13 @@ const INSERT_CONTACT_SQL = `INSERT INTO customer_contacts
     RETURNING id`;
 
 /**
- * The task's reasons and score as they are now (for measuring), or nothing. Best effort and light (no stats,
- * no suggested orders): the call is saved even when this fails, because the snapshot is only extra data.
+ * The task's reasons and score as they are now (for measuring), or nothing. Best effort and light (only this
+ * customer, no stats, no suggested orders): the call is saved even when this fails, because the snapshot is
+ * only extra data.
  */
 async function taskSnapshot(customerKey: string, today: string): Promise<{ reasons: string[]; score: number | null }> {
   try {
-    const data = await getTodayTasks(today, { includeHidden: true, withStats: false, withSuggestions: false });
+    const data = await getTodayTasks(today, { includeHidden: true, withStats: false, withSuggestions: false, onlyKey: customerKey });
     const task = [...data.tasks, ...data.hidden].find((t) => t.key === customerKey);
     return task ? { reasons: [...new Set(task.reasons.map((r) => r.kind))], score: task.score } : { reasons: [], score: null };
   } catch (error) {
@@ -629,6 +755,7 @@ export async function logContact(
     });
   } catch (error) {
     if (isContactsTableMissing(error)) throw new UserFacingError(`${CONTACTS_MISSING_TEXT}.`, 409);
+    if (input.outcome === 'messaged' && isOutcomeCheckViolation(error)) throw new UserFacingError(MESSAGED_MISSING_TEXT, 409);
     throw error;
   }
 }

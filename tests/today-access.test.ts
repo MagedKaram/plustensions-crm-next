@@ -27,7 +27,7 @@ import { todayIso } from '@/lib/format';
 import { activeItem, bottomItems, navFor } from '@/lib/nav';
 import { forgetTodayCount, getNavCounts, rememberTodayCount, TODAY_TTL_MS, TODAY_WAIT_MS, todayCountGeneration } from '@/lib/nav-counts';
 import { PERMISSIONS, ROLES, can, decideAccess, pagePermission, permissionsFor, type Role } from '@/lib/permissions';
-import { TODAY_RULES } from '@/lib/today-logic';
+import { MESSAGED_MISSING_TEXT, TODAY_RULES } from '@/lib/today-logic';
 
 describe('sales.contact permission (log and undo calls on the Today list)', () => {
   it('is a known permission granted to admin, operator and accountant', () => {
@@ -69,7 +69,33 @@ describe('Today in the navigation', () => {
     const first = navFor(role)[0].items[0];
     // A grey badge: a to-do count, not something wrong (red stays for overdue money).
     expect(first).toMatchObject({ href: '/today', label: 'Today', icon: 'today', count: 'today', countTone: 'neutral' });
-    expect(first.bottom).toBeFalsy();
+  });
+
+  // Changed on purpose in Today v2 (PLAN2 section 6): Today replaces "Needs a call" in the phone bottom bar for
+  // admin and operator; the accountant keeps "Needs a call" (they hand invoices to the accountant there).
+  it.each<[Role, string[]]>([
+    ['admin', ['/', '/customers', '/today', '/reports/pnl']],
+    ['operator', ['/', '/customers', '/today', '/accountant']],
+    ['accountant', ['/', '/customers', '/accountant', '/reports/pnl']],
+  ])('phone bottom bar of %s', (role, hrefs) => {
+    const items = bottomItems(navFor(role));
+    expect(items.map((i) => i.href)).toEqual(hrefs);
+    const todayItem = items.find((i) => i.href === '/today');
+    if (todayItem) expect(todayItem).toMatchObject({ count: 'today', countTone: 'neutral' });
+  });
+
+  it('the bottom-bar place of Today and Needs a call is kept only for their roles', () => {
+    const find = (role: Role, href: string) => navFor(role).flatMap((s) => s.items).find((i) => i.href === href)!;
+    expect(find('admin', '/today').bottom).toBe(3);
+    expect(find('operator', '/today').bottom).toBe(3);
+    expect(find('accountant', '/today').bottom).toBeUndefined();
+    expect(find('accountant', '/accountant').bottom).toBe(3);
+    expect(find('admin', '/accountant').bottom).toBeUndefined();
+    // The sidebar is not affected: every role still sees both items.
+    for (const role of ['admin', 'operator', 'accountant'] as const) {
+      expect(find(role, '/today')).toBeTruthy();
+      expect(find(role, '/accountant')).toBeTruthy();
+    }
   });
 
   it('is active on /today only; Invoices stays active on /', () => {
@@ -80,10 +106,9 @@ describe('Today in the navigation', () => {
     expect(activeItem(sections, '/todays')?.href).not.toBe('/today');
   });
 
-  it('keeps Needs a call (/accountant) as it was', () => {
+  it('keeps Needs a call (/accountant) in the menu as it was', () => {
     const item = navFor('admin').flatMap((s) => s.items).find((i) => i.href === '/accountant');
-    expect(item).toMatchObject({ label: 'Needs a call', short: 'Calls', icon: 'phone', count: 'needsCall', bottom: true });
-    expect(bottomItems(navFor('admin')).map((i) => i.href)).not.toContain('/today');
+    expect(item).toMatchObject({ label: 'Needs a call', short: 'Calls', icon: 'phone', count: 'needsCall' });
   });
 });
 
@@ -255,6 +280,16 @@ describe('logContactAction', () => {
 
   it('a missing input object is refused, not a crash', async () => {
     expect((await logContactAction(null as never)).ok).toBe(false);
+  });
+
+  it('"Sent a message" is logged like any outcome; without update 005 the operator gets the clear message', async () => {
+    today.logContact.mockResolvedValue({ ...logged, outcome: 'messaged', hideUntil: '2026-12-12' });
+    expect(await logContactAction({ customerKey: 'DEV1001', outcome: 'messaged' })).toMatchObject({ ok: true, outcome: 'messaged' });
+    expect(today.logContact).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'messaged', note: null, snoozeUntil: null }));
+    vi.clearAllMocks();
+    today.logContact.mockRejectedValue(new UserFacingError(MESSAGED_MISSING_TEXT, 409));
+    expect(await logContactAction({ customerKey: 'DEV1001', outcome: 'messaged' })).toEqual({ ok: false, error: MESSAGED_MISSING_TEXT });
+    expect(next.revalidatePath).not.toHaveBeenCalled();
   });
 });
 

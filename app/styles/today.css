@@ -82,12 +82,80 @@
 .td-customer-form { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 .td-customer-form .td-actions { margin-top: 0; }
 
+/* ---- v2: badges and marks ------------------------------------------------------------------- */
+.badge.td-new { white-space: nowrap; }
+.td-product { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.badge.td-low { font-size: 11.5px; padding: 2px 7px; }
+.td-suggest li.is-low > .td-product .strong { color: var(--ink); }
+.td-summary-low { margin-left: 4px; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--warn-soft); color: var(--warn-ink); font-size: 12px; font-weight: 600; }
+
+/* ---- v2: message buttons (E-mail, WhatsApp, Copy message) and the "Log: Sent a message" hint ----- */
+.td-message { display: flex; flex-direction: column; gap: 8px; }
+.td-message-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.td-message-label { font-size: 12.5px; font-weight: 600; color: var(--muted); margin-right: 4px; }
+.td-message-none { margin: 0; }
+.td-message-text { max-width: 640px; }
+.td-message-text textarea { font-size: 13px; min-height: 0; background: var(--surface-2); color: var(--ink-2); }
+.td-message-subject { margin: 0 0 2px; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.td-message-hint {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px;
+  border-radius: var(--radius-sm); background: var(--accent-tint); color: var(--ink-2); font-size: 13px;
+}
+.td-message-hint > span { flex: 1 1 240px; min-width: 0; }
+/* Empty until a message button is used; the live region stays in the page so the hint is read out. */
+.td-message-hint.is-empty { padding: 0; margin-top: -8px; background: none; }
+
+/* ---- v2: "What worked" (a disclosure under the stats strip) ----------------------------------------- */
+.panel.td-worked { padding-top: 14px; padding-bottom: 14px; }
+.td-worked > summary {
+  cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-height: 28px;
+}
+.td-worked > summary::-webkit-details-marker { display: none; }
+.td-worked > summary::before {
+  content: ""; align-self: center; width: 6px; height: 6px; border-right: 1.5px solid var(--accent); border-bottom: 1.5px solid var(--accent);
+  transform: rotate(-45deg); transition: transform .12s ease; margin-right: 2px;
+}
+.td-worked[open] > summary::before { transform: rotate(45deg); }
+.td-worked-title { font-size: 15.5px; font-weight: 600; letter-spacing: -.01em; color: var(--ink); }
+.td-worked-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 12px 0 14px; }
+.td-worked-bar > p { margin: 0; flex: 1 1 280px; }
+.td-worked-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px 20px; align-items: start; }
+.td-worked-table { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; min-width: 0; }
+.td-worked-table caption { caption-side: top; text-align: left; padding: 9px 12px; font-size: 13px; font-weight: 600; color: var(--ink-2); background: var(--surface-2); border-bottom: 1px solid var(--line); }
+.td-worked-table thead th { background: var(--surface); padding: 7px 10px; }
+.td-worked-table tbody td, .td-worked-table tbody th { padding: 7px 10px; font-size: 13px; }
+.td-worked-table thead th:first-child, .td-worked-table tbody th:first-child { padding-left: 12px; }
+.td-worked-table thead th:last-child, .td-worked-table tbody td:last-child { padding-right: 12px; }
+.td-worked-table tbody th { font-weight: 500; overflow-wrap: anywhere; }
+.td-worked-table abbr { text-decoration: none; cursor: help; }
+.td-worked-ordered { white-space: nowrap; }
+.td-worked-ordered > span:first-child { display: block; }
+.td-bar { display: block; height: 4px; margin-top: 4px; margin-left: auto; width: 72px; border-radius: var(--radius-pill); background: var(--line-2); overflow: hidden; }
+.td-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--success); }
+.td-worked-note { margin: 12px 0 0; }
+
+/* ---- v2: the Today help on a customer page --------------------------------------------------------- */
+.td-help { padding: 12px 14px; margin-bottom: 14px; border: 1px solid var(--accent-line); border-radius: var(--radius-sm); background: var(--accent-tint); }
+.td-help-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.td-help-head h3 { font-size: 14px; font-weight: 600; color: var(--ink); margin: 0; }
+.td-help-risk { margin-left: auto; white-space: nowrap; }
+.td-help .td-reasons { margin-top: 8px; }
+.td-help .td-suggest-groups { background: var(--surface); }
+.td-help-off { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.td-calls > .td-actions { margin-top: 0; padding-top: 0; border-top: 0; margin-bottom: 14px; }
+
 /* ---- Phones ----------------------------------------------------------------------------------- */
 @media (max-width: 639.98px) {
   .panel.td-panel { padding: 14px 10px; }
   .td-panel > .panel-head { padding: 0 4px; }
   .td-task { padding: 12px; }
   .td-buttons .btn { flex: 1 1 calc(50% - 6px); }
+  .td-message-row .btn { flex: 1 1 calc(33% - 6px); }
+  .td-message-label { flex-basis: 100%; }
+  .td-message-hint .btn { flex: 1 1 100%; }
+  .td-help-risk { margin-left: 0; }
+  .td-worked-bar .tabs { width: 100%; }
+  .td-worked-bar .tab { flex: 1 1 0; justify-content: center; }
   .td-snooze .td-field { flex: 1 1 100%; }
   .td-snooze input { width: 100%; }
   .td-snooze .btn { flex: 1 1 0; }

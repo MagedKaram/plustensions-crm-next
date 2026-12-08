@@ -21,8 +21,10 @@ export type NavItem = {
   countTone?: 'neutral';
   /** Pages shown as tabs under the title while you are in this area. */
   tabs?: NavTab[];
-  /** Shown in the phone bottom bar (max 4 items, in this order). */
-  bottom?: boolean;
+  /** Place in the phone bottom bar (lower first; the bar has at most 4 items). Absent: not in the bar. */
+  bottom?: number;
+  /** Only these roles get the item in the bottom bar (absent: every role that may open it). */
+  bottomRoles?: readonly Role[];
 };
 
 export type NavSection = { title: string; items: NavItem[] };
@@ -53,12 +55,19 @@ export const NAV: NavSection[] = [
   {
     title: 'Money in',
     items: [
-      // The daily call list (salons to call and why). Not marked for the phone bottom bar: that keeps its
-      // four items for admin and accountant; an operator (no P&L) gets Today as the fourth.
-      { href: '/today', label: 'Today', icon: 'today', match: at('/today'), count: 'today', countTone: 'neutral' },
-      { href: '/', label: 'Invoices', icon: 'invoice', match: (p) => p === '/' || at('/invoices')(p), count: 'overdue', bottom: true },
-      { href: '/customers', label: 'Customers', icon: 'users', match: at('/customers'), bottom: true },
-      { href: '/accountant', label: 'Needs a call', short: 'Calls', icon: 'phone', match: at('/accountant'), count: 'needsCall', bottom: true },
+      // The daily call list (salons to call and why). In the phone bottom bar it takes the place of "Needs a
+      // call" for admin and operator (Today already lists those salons, as unpaid reasons); the accountant
+      // keeps "Needs a call", where invoices are handed to the accountant.
+      {
+        href: '/today', label: 'Today', icon: 'today', match: at('/today'), count: 'today', countTone: 'neutral',
+        bottom: 3, bottomRoles: ['admin', 'operator'],
+      },
+      { href: '/', label: 'Invoices', icon: 'invoice', match: (p) => p === '/' || at('/invoices')(p), count: 'overdue', bottom: 1 },
+      { href: '/customers', label: 'Customers', icon: 'users', match: at('/customers'), bottom: 2 },
+      {
+        href: '/accountant', label: 'Needs a call', short: 'Calls', icon: 'phone', match: at('/accountant'), count: 'needsCall',
+        bottom: 3, bottomRoles: ['accountant'],
+      },
     ],
   },
   {
@@ -83,7 +92,7 @@ export const NAV: NavSection[] = [
   {
     title: 'Reports',
     items: [
-      { href: '/reports/pnl', label: 'Profit & loss', short: 'P&L', icon: 'chart', match: at('/reports/pnl'), bottom: true },
+      { href: '/reports/pnl', label: 'Profit & loss', short: 'P&L', icon: 'chart', match: at('/reports/pnl'), bottom: 4 },
       { href: '/periods', label: 'Close a quarter', icon: 'lock', match: at('/periods') },
     ],
   },
@@ -97,7 +106,15 @@ export function canOpen(role: Role, href: string): boolean {
   return !permission || can(role, permission);
 }
 
-/** Sections and items the role may open; a tab list keeps only the tabs the role may open. */
+/** The item as the role sees it: no bottom-bar place when the bar is not meant for this role (bottomRoles). */
+function forRole(item: NavItem, role: Role): NavItem {
+  return !item.bottomRoles || item.bottomRoles.includes(role) ? item : { ...item, bottom: undefined };
+}
+
+/**
+ * Sections and items the role may open; a tab list keeps only the tabs the role may open. An item keeps its
+ * bottom-bar place only for its bottomRoles.
+ */
 export function navFor(role: Role): NavSection[] {
   return NAV.map((section) => ({
     ...section,
@@ -107,9 +124,9 @@ export function navFor(role: Role): NavSection[] {
         const tabs = item.tabs?.filter((tab) => canOpen(role, tab.href));
         if (!canOpen(role, item.href)) {
           if (!tabs?.length) return null;
-          return { ...item, href: tabs[0].href, tabs };
+          return { ...forRole(item, role), href: tabs[0].href, tabs };
         }
-        return { ...item, tabs };
+        return { ...forRole(item, role), tabs };
       })
       .filter((item): item is NavItem => Boolean(item)),
   })).filter((section) => section.items.length > 0);
@@ -121,10 +138,20 @@ export function activeItem(sections: NavSection[], path: string): NavItem | null
   return null;
 }
 
-/** Up to four items for the phone bottom bar. */
+/**
+ * Up to four items for the phone bottom bar: the items with a place, in that order (ties in menu order), then
+ * the other items in menu order for a role that cannot open one of them (an operator has no P&L).
+ * admin: Invoices, Customers, Today, P&L. operator: Invoices, Customers, Today, Needs a call.
+ * accountant: Invoices, Customers, Needs a call, P&L.
+ */
 export function bottomItems(sections: NavSection[]): NavItem[] {
   const all = sections.flatMap((s) => s.items);
-  const marked = all.filter((item) => item.bottom);
-  const rest = all.filter((item) => !item.bottom);
+  const placed = (item: NavItem) => typeof item.bottom === 'number';
+  const marked = all
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => placed(item))
+    .sort((a, b) => (a.item.bottom ?? 0) - (b.item.bottom ?? 0) || a.index - b.index)
+    .map(({ item }) => item);
+  const rest = all.filter((item) => !placed(item));
   return [...marked, ...rest].slice(0, 4);
 }

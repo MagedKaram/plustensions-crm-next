@@ -1,0 +1,182 @@
+{
+  "name": "Today Digest v1",
+  "active": false,
+  "nodes": [
+    {
+      "id": "f51a5d17-1ce8-43d6-8bfa-f90a13e80231",
+      "name": "Setup Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -360
+      ],
+      "parameters": {
+        "content": "## Today Digest v1 (inactive)\n\nWeekdays 08:30 Europe/Amsterdam: GET <CRM>/api/today/digest with header X-Digest-Secret = $env.REMINDER_WEBHOOK_SECRET\n(the same secret as the CRM env). When count > 0 the CRM text (Telegram HTML, already escaped) goes to $env.ADMIN_CHAT_ID.\n\nBefore activating:\n1. Set CRM_PUBLIC_URL in the n8n env to the CRM origin (https://..., no path), or replace the URL in \"Get Today Digest\".\n   Without it the request goes to crm-host-not-set.invalid and fails (error workflow).\n2. Deploy the CRM version with /api/today/digest first (older CRM versions answer 401 Unauthorized).\n3. Run once by hand (Execute workflow) and check the Telegram message.\n\nErrors (401 wrong secret, 503 secret not set in the CRM, 5xx) stop the flow and go to the error workflow.",
+        "height": 320,
+        "width": 760
+      }
+    },
+    {
+      "id": "abfbab2f-2563-41d4-b7e9-a1e57702393b",
+      "name": "Weekdays 08:30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 30 8 * * 1-5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "787666aa-0bf8-45cf-b1ae-3712483900ea",
+      "name": "Get Today Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ String($env.CRM_PUBLIC_URL || 'https://crm-host-not-set.invalid').trim().replace(/[/]+$/, '') + '/api/today/digest' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Digest-Secret",
+              "value": "={{ $env.REMINDER_WEBHOOK_SECRET }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "f1d08911-4314-4c6f-b1c6-ffebc251aad0",
+      "name": "Anyone To Call?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ Number($json.count) || 0 }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7d1f70fe-f6b6-40e7-8df4-923b3ceac389",
+      "name": "Telegram: Today Digest",
+      "webhookId": "6eca55df-ada9-4015-84e2-f743fb6144f7",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        720,
+        -96
+      ],
+      "parameters": {
+        "chatId": "={{ $env.ADMIN_CHAT_ID }}",
+        "text": "={{ String($json.text || '') }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "JuPCNjv81Vy3IR9W",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Weekdays 08:30": {
+      "main": [
+        [
+          {
+            "node": "Get Today Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Today Digest": {
+      "main": [
+        [
+          {
+            "node": "Anyone To Call?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anyone To Call?": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Today Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Amsterdam",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "tlq1t5NfS1VcowDT"
+  }
+}

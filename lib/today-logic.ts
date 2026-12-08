@@ -14,6 +14,7 @@ import {
   daysBetween,
   distinctDays,
   isIsoDay,
+  medianGapDays,
   REORDER_RULES,
   stoppedBuyingFamily,
   type CustomerReorder,
@@ -26,7 +27,7 @@ import {
 
 export const TODAY_RULES = {
   /** Days a logged outcome keeps the customer off the list (snoozed: the chosen day instead). */
-  hideDays: { ordered: 10, will_order: 5, called: 7, no_answer: 2, not_interested: 45 },
+  hideDays: { ordered: 10, will_order: 5, called: 7, messaged: 4, no_answer: 2, not_interested: 45 },
   /** A snooze date must be snoozeMinDays..snoozeMaxDays after today; the form suggests snoozeDefaultDays. */
   snoozeMinDays: 1,
   snoozeMaxDays: 90,
@@ -64,6 +65,33 @@ export const TODAY_RULES = {
   /** ... is worth (median - recent mean) x (30 / usual gap) x shrinkFactor a month. */
   shrinkFactor: 0.6,
 
+  /**
+   * new_salon (the second order is the biggest retention lever): exactly one order day, newSalonFromDays..
+   * newSalonUntilDays days ago, and no reorder reason yet. Worth the first order amount x newSalonFactor
+   * (a one-off amount, like unpaid).
+   */
+  newSalonFromDays: 14,
+  newSalonUntilDays: 60,
+  newSalonFactor: 0.6,
+
+  /**
+   * running_low (product level, earlier than "stopped buying"): a product bought on >= runningLowMinDays
+   * order days has its own usual gap (median gap between those days, clamped runningLowMinGapDays..
+   * runningLowMaxGapDays). It is running low when it was last bought more than runningLowRatio x that gap
+   * ago while the customer ordered something else since. Worth the product's revenue in the 12 months
+   * before it was last bought / 12 x runningLowFactor a month; at most maxRunningLow per customer.
+   * Not after runningLowMaxRatio x its gap: by then they switched (another shade) or stopped, and the
+   * stopped_family rule covers a family they gave up (v2 addition, not in the spec: on the dev seed most
+   * "running low" products were last bought 3 to 10 gaps ago).
+   */
+  runningLowMinDays: 3,
+  runningLowMinGapDays: 14,
+  runningLowMaxGapDays: 180,
+  runningLowRatio: 1.4,
+  runningLowMaxRatio: 3,
+  runningLowFactor: 0.7,
+  maxRunningLow: 3,
+
   /** unpaid: this share of the overdue amount (money to collect, counted once, not monthly). */
   unpaidFactor: 0.25,
   /** promised: monthlyValue x this. */
@@ -85,6 +113,8 @@ export const TODAY_RULES = {
 
   /** Stats: contacts of the last statsDays days; an order within orderedWithinDays after the call counts. */
   statsDays: 30,
+  /** The stats windows the page can switch between (?stats=90). */
+  statsDaysOptions: [30, 90],
   orderedWithinDays: 14,
   /** The page shows this many tasks before "Show all". */
   listLimit: 20,
@@ -94,7 +124,11 @@ export const TODAY_RULES = {
 // Outcomes and contacts
 // ---------------------------------------------------------------------------------------------
 
-export const CONTACT_OUTCOMES = ['ordered', 'will_order', 'called', 'no_answer', 'not_interested', 'snoozed'] as const;
+/**
+ * Every outcome a contact can have. 'messaged' (an e-mail or WhatsApp was sent) needs migration 005: on a
+ * database with only 004 the CHECK constraint refuses it (see MESSAGED_MISSING_TEXT).
+ */
+export const CONTACT_OUTCOMES = ['ordered', 'will_order', 'called', 'messaged', 'no_answer', 'not_interested', 'snoozed'] as const;
 export type ContactOutcome = (typeof CONTACT_OUTCOMES)[number];
 
 /** Button and log labels ("called" is shown as "Talked"). */
@@ -102,6 +136,7 @@ export const CONTACT_OUTCOME_LABELS: Record<ContactOutcome, string> = {
   ordered: 'Ordered',
   will_order: 'Will order',
   called: 'Talked',
+  messaged: 'Sent a message',
   no_answer: 'No answer',
   not_interested: 'Not interested',
   snoozed: 'Snoozed',
@@ -316,8 +351,20 @@ export function usualQuantity(values: readonly number[]): number | null {
 // Reasons
 // ---------------------------------------------------------------------------------------------
 
-export type ReasonKind = 'reorder' | 'stopped_family' | 'shrinking' | 'unpaid' | 'promised';
-export const REASON_KINDS: readonly ReasonKind[] = ['promised', 'reorder', 'stopped_family', 'shrinking', 'unpaid'];
+export type ReasonKind = 'reorder' | 'new_salon' | 'running_low' | 'stopped_family' | 'shrinking' | 'unpaid' | 'promised';
+export const REASON_KINDS: readonly ReasonKind[] = ['promised', 'reorder', 'new_salon', 'running_low', 'stopped_family', 'shrinking', 'unpaid'];
+
+/** Short labels of the reason kinds (stats table, card badge). 'none': a call logged without a task snapshot. */
+export const REASON_LABELS: Record<ReasonKind | 'none', string> = {
+  promised: 'Said they would order',
+  reorder: 'Reorder time',
+  new_salon: 'New salon',
+  running_low: 'Running low',
+  stopped_family: 'Stopped buying',
+  shrinking: 'Smaller orders',
+  unpaid: 'Unpaid',
+  none: 'No reason saved',
+};
 
 export type ReorderReason = {
   kind: 'reorder';
@@ -369,7 +416,39 @@ export type PromisedReason = {
   /** Day of the "will order" contact. */
   promisedOn: string;
 };
-export type TodayReason = ReorderReason | StoppedFamilyReason | ShrinkingReason | UnpaidReason | PromisedReason;
+export type NewSalonReason = {
+  kind: 'new_salon';
+  /** EUR (one-off): firstAmount x newSalonFactor. */
+  value: number;
+  /** The only order day and its amount (excl. VAT). */
+  firstOrder: string;
+  firstAmount: number;
+  daysSinceFirst: number;
+};
+export type RunningLowReason = {
+  kind: 'running_low';
+  /** EUR a month at risk. */
+  value: number;
+  productId: number | null;
+  product: string;
+  family: string;
+  /** The product's own usual gap (days, clamped). */
+  usualGapDays: number;
+  lastBought: string;
+  daysSinceBought: number;
+  /** Median positive quantity per order day. */
+  typicalQuantity: number | null;
+  /** Product revenue in the 12 months up to lastBought. */
+  yearRevenue: number;
+};
+export type TodayReason =
+  | ReorderReason
+  | NewSalonReason
+  | RunningLowReason
+  | StoppedFamilyReason
+  | ShrinkingReason
+  | UnpaidReason
+  | PromisedReason;
 
 /** The reorder reason (due or lapsed only; active and lost are not a reorder task). */
 export function reorderReason(reorder: CustomerReorder, monthly: number): ReorderReason | null {
@@ -442,6 +521,19 @@ export type StoppedFamily = {
 };
 
 /**
+ * The newest day with an unchecked line of positive quantity (products.needs_review, which is also true for a
+ * line without a product match), or null. Lines bought before it may have been bought again on it under a
+ * new spelling.
+ */
+function lastUncheckedDay(lines: readonly ProductDayLine[]): string | null {
+  let last: string | null = null;
+  for (const line of lines) {
+    if (line.needsReview && isIsoDay(line.day) && line.quantity > 0 && (!last || line.day > last)) last = line.day;
+  }
+  return last;
+}
+
+/**
  * Families the customer stopped buying (lib/sales-logic stoppedBuyingFamily), most revenue first.
  * Unchecked products (needsReview) are left out, and no family counts as stopped while the customer has
  * unchecked lines after it was last bought: those may be the same product under a new spelling.
@@ -452,12 +544,7 @@ export function stoppedFamilies(
   usualGap: number,
   today: string,
 ): StoppedFamily[] {
-  let lastUnchecked: string | null = null;
-  for (const line of lines) {
-    if (line.needsReview && isIsoDay(line.day) && line.quantity > 0 && (!lastUnchecked || line.day > lastUnchecked)) {
-      lastUnchecked = line.day;
-    }
-  }
+  const lastUnchecked = lastUncheckedDay(lines);
   const byFamily = new Map<string, Map<string, { quantity: number; revenue: number }>>();
   for (const line of lines) {
     if (!isIsoDay(line.day) || line.needsReview) continue;
@@ -503,10 +590,131 @@ export function stoppedFamilyReasons(stopped: readonly StoppedFamily[], status: 
     .slice(0, TODAY_RULES.maxStoppedFamilies);
 }
 
+/** Days with a positive amount (real orders, not return or credit days), oldest first, amounts of a day added up. */
+function positiveOrderDays(orders: readonly OrderDay[]): OrderDay[] {
+  const byDay = new Map<string, number>();
+  for (const o of orders) {
+    if (!isIsoDay(o.day) || !Number.isFinite(o.amount)) continue;
+    byDay.set(o.day, (byDay.get(o.day) ?? 0) + o.amount);
+  }
+  return [...byDay]
+    .filter(([, amount]) => amount > 0)
+    .map(([day, amount]) => ({ day, amount }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+}
+
+/**
+ * new_salon: exactly one order day (positive amount), newSalonFromDays..newSalonUntilDays days ago, and no
+ * reorder reason. Once the reorder reason applies (the default gap makes the customer due), reorder replaces
+ * it, so the two are never counted together.
+ */
+export function newSalonReason(orders: readonly OrderDay[], reorder: ReorderReason | null, today: string): NewSalonReason | null {
+  const r = TODAY_RULES;
+  if (reorder) return null;
+  const real = positiveOrderDays(orders);
+  if (real.length !== 1) return null;
+  const [first] = real;
+  const days = daysBetween(first.day, today);
+  if (days < r.newSalonFromDays || days > r.newSalonUntilDays) return null;
+  return {
+    kind: 'new_salon',
+    value: cents(first.amount * r.newSalonFactor),
+    firstOrder: first.day,
+    firstAmount: cents(first.amount),
+    daysSinceFirst: days,
+  };
+}
+
+/** A product's own usual gap: the median gap between its order days, clamped runningLowMinGapDays..MaxGapDays, whole days. */
+export function productGapDays(days: readonly string[]): number | null {
+  const median = medianGapDays(distinctDays(days));
+  if (median === null) return null;
+  const r = TODAY_RULES;
+  return Math.round(Math.min(r.runningLowMaxGapDays, Math.max(r.runningLowMinGapDays, median)));
+}
+
+const productKey = (productId: number | null, name: string) => (productId !== null ? `id:${productId}` : `name:${name}`);
+
+/**
+ * running_low reasons (customer active or due): products bought on >= 3 order days whose own usual gap has
+ * passed by more than 1.4 times (but not 3 times: then they switched or stopped) while the customer ordered
+ * something else since (else it is just the customer being late, which `reorder` covers). Skipped: unchecked
+ * products (needsReview), every product last bought before the customer's newest unchecked line (it may have
+ * been bought again under a new spelling, as in stoppedFamilies), products of a family that is already a
+ * stopped_family reason (no double count), and products worth nothing. Most value first, max 3.
+ * `orderDays` = the customer's order days (positive amounts).
+ */
+export function runningLowReasons(
+  lines: readonly ProductDayLine[],
+  orderDays: readonly string[],
+  status: ReorderStatus,
+  stoppedFamilyNames: ReadonlySet<string>,
+  today: string,
+): RunningLowReason[] {
+  const r = TODAY_RULES;
+  if (status !== 'active' && status !== 'due') return [];
+  const sortedOrders = distinctDays(orderDays);
+  const lastOrder = sortedOrders[sortedOrders.length - 1];
+  if (!lastOrder) return [];
+  const lastUnchecked = lastUncheckedDay(lines);
+
+  type Product = { productId: number | null; name: string; family: string; unchecked: boolean; days: Map<string, { quantity: number; revenue: number }> };
+  const products = new Map<string, Product>();
+  for (const line of lines) {
+    if (!isIsoDay(line.day)) continue;
+    const key = productKey(line.productId, line.product);
+    const p: Product = products.get(key) ?? { productId: line.productId, name: line.product, family: line.family, unchecked: false, days: new Map() };
+    const day = p.days.get(line.day) ?? { quantity: 0, revenue: 0 };
+    day.quantity += line.quantity;
+    day.revenue += line.revenue;
+    p.days.set(line.day, day);
+    if (line.needsReview) p.unchecked = true;
+    products.set(key, p);
+  }
+
+  const result: RunningLowReason[] = [];
+  for (const p of products.values()) {
+    if (p.unchecked || stoppedFamilyNames.has(p.family)) continue;
+    const bought = distinctDays([...p.days].filter(([, d]) => d.quantity > 0).map(([day]) => day));
+    if (bought.length < r.runningLowMinDays) continue;
+    const gap = productGapDays(bought);
+    if (gap === null) continue;
+    const lastBought = bought[bought.length - 1];
+    const daysSinceBought = daysBetween(lastBought, today);
+    if (daysSinceBought <= r.runningLowRatio * gap || daysSinceBought > r.runningLowMaxRatio * gap) continue;
+    if (lastOrder <= lastBought) continue; // nothing else ordered since: the customer is just late
+    if (lastUnchecked && lastUnchecked > lastBought) continue; // maybe bought again under a new spelling
+    const from = addMonths(lastBought, -12);
+    let yearRevenue = 0;
+    for (const [day, d] of p.days) if (day > from && day <= lastBought) yearRevenue += d.revenue;
+    // cents first: the sum must not depend on the order of the rows (float noise)
+    yearRevenue = cents(yearRevenue);
+    const value = cents((Math.max(0, yearRevenue) / 12) * r.runningLowFactor);
+    if (value <= 0) continue;
+    result.push({
+      kind: 'running_low',
+      value,
+      productId: p.productId,
+      product: p.name,
+      family: p.family,
+      usualGapDays: gap,
+      lastBought,
+      daysSinceBought,
+      typicalQuantity: usualQuantity(bought.map((day) => p.days.get(day)!.quantity)),
+      yearRevenue,
+    });
+  }
+  return result
+    .sort((a, b) => b.value - a.value || a.product.localeCompare(b.product))
+    .slice(0, r.maxRunningLow);
+}
+
 /** What the CRM invoices say about one sales customer. */
 export type CustomerCrm = {
   /** Latest non-empty customer_phone on its CRM invoices (null when the column does not exist). */
   phone: string | null;
+  /** Latest non-empty customer_email on its CRM invoices (for the "E-mail" button); default null. */
+  email?: string | null;
   /** Overdue amount of the EUR invoices. */
   overdueAmount: number;
   /** Overdue invoices in every currency. */
@@ -564,6 +772,8 @@ export type SuggestedProduct = {
   lastBought: string;
   /** Some of its lines are an unchecked product (the name may be a guess). */
   needsReview: boolean;
+  /** A running_low reason of the task: shown first, marked "Running low". Absent otherwise. */
+  runningLow?: boolean;
 };
 
 export type TryFamily = {
@@ -630,6 +840,41 @@ export function usualProducts(lines: readonly ProductDayLine[], customerDays: re
   return result
     .sort((a, b) => b.times - a.times || b.lastBought.localeCompare(a.lastBought) || a.name.localeCompare(b.name))
     .slice(0, r.maxUsualProducts);
+}
+
+/**
+ * "Usually orders" with the running-low products first, marked runningLow (in the order of the reasons). A
+ * running-low product that is not among the usual ones (bought before the last 6 orders) is added from its
+ * reason. Still at most maxUsualProducts.
+ */
+export function withRunningLowFirst(
+  usual: readonly SuggestedProduct[],
+  runningLow: readonly RunningLowReason[],
+  customerDays: readonly string[],
+): SuggestedProduct[] {
+  if (!runningLow.length) return [...usual];
+  const days = distinctDays(customerDays);
+  const window = days.length < TODAY_RULES.usualFewOrders ? days : days.slice(-TODAY_RULES.usualRecentOrders);
+  const used = new Set<string>();
+  const first = runningLow.map((reason): SuggestedProduct => {
+    const key = productKey(reason.productId, reason.product);
+    used.add(key);
+    const known = usual.find((p) => productKey(p.productId, p.name) === key);
+    if (known) return { ...known, runningLow: true };
+    return {
+      productId: reason.productId,
+      name: reason.product,
+      family: reason.family,
+      times: window.filter((day) => day === reason.lastBought).length,
+      outOf: window.length,
+      typicalQuantity: reason.typicalQuantity,
+      lastBought: reason.lastBought,
+      needsReview: false,
+      runningLow: true,
+    };
+  });
+  const rest = usual.filter((p) => !used.has(productKey(p.productId, p.name)));
+  return [...first, ...rest].slice(0, TODAY_RULES.maxUsualProducts);
 }
 
 /** Per customer key: the families it ever bought (positive quantity) and their net revenue. */
@@ -718,6 +963,8 @@ export type TodayTask = {
   code: string | null;
   href: string | null;
   phone: string | null;
+  /** Latest CRM customer_email (null when unknown): the "E-mail" button. */
+  email: string | null;
   status: ReorderStatus;
   daysSinceLast: number;
   usualGapDays: number;
@@ -732,8 +979,9 @@ export type TodayTask = {
   overdueAmount: number;
   reasons: TodayReason[];
   /**
-   * Sum of the reason values ("EUR X at risk"): monthly revenue at risk plus a quarter of the overdue money,
-   * which is a one-off amount. It ranks the list; the page says "at risk", not "a month".
+   * Sum of the reason values ("EUR X at risk"): monthly revenue at risk (late reorders, running low, stopped
+   * families, smaller orders), a share of a new salon's first order and a quarter of the overdue money (both
+   * one-off amounts). It ranks the list; the page says "at risk", not "a month".
    */
   score: number;
   lastContact: LastContact | null;
@@ -794,7 +1042,14 @@ export function buildTodayTasks(input: BuildTodayInput): { tasks: TodayTask[]; h
     if (promised) reasons.push(promised);
     const reorder = reorderReason(customer, monthly);
     if (reorder) reasons.push(reorder);
-    reasons.push(...stoppedFamilyReasons(stopped, customer.status));
+    const newSalon = newSalonReason(orders, reorder, today);
+    if (newSalon) reasons.push(newSalon);
+    const stoppedReasons = stoppedFamilyReasons(stopped, customer.status);
+    // Real order days (a return day is not "ordered something else since"); without amounts: every day.
+    const realDays = orders.length ? positiveOrderDays(orders).map((o) => o.day) : customerDays;
+    const runningLow = runningLowReasons(lines, realDays, customer.status, new Set(stoppedReasons.map((s) => s.family)), today);
+    reasons.push(...runningLow);
+    reasons.push(...stoppedReasons);
     const shrinking = shrinkingReason(orders, customer.status, customer.usualGapDays);
     if (shrinking) reasons.push(shrinking);
     const unpaid = unpaidReason(crm);
@@ -808,6 +1063,7 @@ export function buildTodayTasks(input: BuildTodayInput): { tasks: TodayTask[]; h
       code: customer.code,
       href: customer.href,
       phone: crm?.phone ?? null,
+      email: crm?.email ?? null,
       status: customer.status,
       daysSinceLast: customer.daysSinceLast,
       usualGapDays: customer.usualGapDays,
@@ -834,7 +1090,7 @@ export function buildTodayTasks(input: BuildTodayInput): { tasks: TodayTask[]; h
       hidden: state.hidden,
       hideUntil: state.hidden && latest ? latest.hideUntil : null,
       suggested: {
-        usual: withSuggestions ? usualProducts(lines, customerDays) : [],
+        usual: withSuggestions ? withRunningLowFirst(usualProducts(lines, customerDays), runningLow, customerDays) : [],
         stopped,
         tryFamilies: withSuggestions ? tryFamilies(customer.key, families) : [],
       },
@@ -860,6 +1116,11 @@ function day(value: string, today: string): string {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** '5 weeks' (days rounded to whole weeks, at least 1). */
+export function weeksText(days: number): string {
+  return plural(Math.max(1, Math.round((Number.isFinite(days) ? days : 0) / 7)), 'week', 'weeks');
+}
+
 /** True when the usual gap comes from the customer's own orders (else it is REORDER_RULES.defaultGapDays). */
 export function hasOrderHabit(orders: number): boolean {
   return orders >= REORDER_RULES.minOrdersForMedian;
@@ -879,6 +1140,10 @@ export function reasonText(reason: TodayReason, today: string): string {
       return reason.status === 'due'
         ? `${plural(Math.max(0, reason.daysPastUsual), 'day', 'days')} past their usual reorder time`
         : `No order for ${reason.daysSinceLast} days (usually every ${reason.usualGapDays})`;
+    case 'new_salon':
+      return `New salon: first order on ${day(reason.firstOrder, today)} (${wholeEuros(reason.firstAmount)}). Check how it went and help them to a second order.`;
+    case 'running_low':
+      return `Probably running low on ${reason.product}: usually every ${weeksText(reason.usualGapDays)}, last bought ${weeksText(reason.daysSinceBought)} ago`;
     case 'stopped_family':
       return `Stopped buying ${reason.family} (last on ${day(reason.lastBought, today)})`;
     case 'shrinking':
@@ -909,6 +1174,30 @@ export function reasonText(reason: TodayReason, today: string): string {
 /** True for the reason that is money overdue (the only one shown in red). */
 export function isMoneyReason(reason: TodayReason): boolean {
   return reason.kind === 'unpaid';
+}
+
+/** One reason line of a card or the digest. */
+export type ReasonLine = { kind: TodayReason['kind']; text: string; money: boolean };
+
+/**
+ * The reason lines of a task, in order (reasonText). Running-low products after the first share one line,
+ * "Also running low: A, B", right after the first, so a card does not get three long lines for them (the
+ * suggested order marks every one).
+ */
+export function reasonLines(reasons: readonly TodayReason[], today: string): ReasonLine[] {
+  const lines: ReasonLine[] = [];
+  const moreLow: string[] = [];
+  let firstLow = -1;
+  for (const reason of reasons) {
+    if (reason.kind === 'running_low' && firstLow >= 0) {
+      moreLow.push(reason.product);
+      continue;
+    }
+    if (reason.kind === 'running_low') firstLow = lines.length;
+    lines.push({ kind: reason.kind, text: reasonText(reason, today), money: isMoneyReason(reason) });
+  }
+  if (moreLow.length) lines.splice(firstLow + 1, 0, { kind: 'running_low', text: `Also running low: ${moreLow.join(', ')}`, money: false });
+  return lines;
 }
 
 /** 'today', 'yesterday', '3 days ago'. */
@@ -942,3 +1231,65 @@ export function todayEmptyText(hiddenCount: number): string {
 
 /** Shown on disabled outcome buttons while migration 004 is not applied. */
 export const CONTACTS_MISSING_TEXT = 'Call log needs database update 004';
+
+/** The error when 'messaged' is logged on a database with 004 but not 005 (its CHECK refuses the outcome). */
+export const MESSAGED_MISSING_TEXT = 'Sent a message needs database update 005. Log it as Talked for now.';
+
+// ---------------------------------------------------------------------------------------------
+// Stats: what worked
+// ---------------------------------------------------------------------------------------------
+
+export type StatsDays = (typeof TODAY_RULES.statsDaysOptions)[number];
+
+/** The stats window from ?stats= ('90' -> 90); anything else is the default (30). */
+export function parseStatsDays(value: string | string[] | undefined | null): StatsDays {
+  const first = Array.isArray(value) ? value[0] : value;
+  const days = typeof first === 'string' && /^\d{1,3}$/.test(first.trim()) ? Number(first.trim()) : NaN;
+  return (TODAY_RULES.statsDaysOptions as readonly number[]).includes(days) ? (days as StatsDays) : TODAY_RULES.statsDays;
+}
+
+/** One line of the "What worked" table: calls with this outcome / reason / person, and how many were followed by an order. */
+export type WorkedRow = {
+  /** Outcome, reason kind ('none' when the call has no saved reasons) or person ('' when unknown). */
+  key: string;
+  calls: number;
+  /** Calls followed by a counted invoice within TODAY_RULES.orderedWithinDays days. */
+  ordered: number;
+};
+
+export type WorkedStats = { byOutcome: WorkedRow[]; byReason: WorkedRow[]; byPerson: WorkedRow[] };
+
+/** A row of the grouped stats query: which grouping ('outcome' | 'reason' | 'person'), its key and counts. */
+export type WorkedQueryRow = { dim: string; key: string | null; calls: number | string; ordered: number | string };
+
+/**
+ * Splits the grouped stats rows into the three tables, most calls first (then the most orders, then the key).
+ * Unknown groupings, rows without calls and unknown outcomes are left out; a call can count for several
+ * reasons (its snapshot), so the reason rows may add up to more than the calls.
+ */
+export function groupWorkedRows(rows: readonly WorkedQueryRow[]): WorkedStats {
+  const result: WorkedStats = { byOutcome: [], byReason: [], byPerson: [] };
+  for (const row of rows) {
+    const calls = Math.max(0, Math.trunc(Number(row.calls) || 0));
+    if (!calls) continue;
+    const ordered = Math.min(calls, Math.max(0, Math.trunc(Number(row.ordered) || 0)));
+    const key = row.key ?? '';
+    if (row.dim === 'outcome') {
+      if (isContactOutcome(key)) result.byOutcome.push({ key, calls, ordered });
+    } else if (row.dim === 'reason') {
+      result.byReason.push({ key: key || 'none', calls, ordered });
+    } else if (row.dim === 'person') {
+      result.byPerson.push({ key, calls, ordered });
+    }
+  }
+  const sort = (list: WorkedRow[]) => list.sort((a, b) => b.calls - a.calls || b.ordered - a.ordered || a.key.localeCompare(b.key));
+  sort(result.byOutcome);
+  sort(result.byReason);
+  sort(result.byPerson);
+  return result;
+}
+
+/** Label of a "What worked" reason key (REASON_LABELS; an unknown kind is shown as it is). */
+export function workedReasonLabel(key: string): string {
+  return (REASON_LABELS as Record<string, string>)[key] ?? key;
+}

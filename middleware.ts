@@ -13,6 +13,16 @@ const LOGIN_MAX_BODY_BYTES = 16 * 1024;
 // The logo is the favicon and is shown on the sign-in page, so it must load before sign-in.
 const PUBLIC = ['/login', '/api/login', '/api/logout', '/api/health', '/plustensions-logo.png'];
 
+// Machine routes n8n calls without a session. Exact path and method only (no sub-paths): the route itself
+// checks its secret header (timing-safe) and answers 401/503, so the middleware must not redirect to /login.
+const SECRET_HEADER_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
+  { method: 'GET', path: '/api/today/digest' }, // n8n "Today Digest": X-Digest-Secret = REMINDER_WEBHOOK_SECRET
+];
+
+function isSecretHeaderRoute(method: string, path: string): boolean {
+  return SECRET_HEADER_ROUTES.some((route) => route.method === method.toUpperCase() && route.path === path);
+}
+
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
 
@@ -27,6 +37,10 @@ export async function middleware(request: NextRequest) {
   }
 
   if (PUBLIC.some((p) => path === p || path.startsWith(p + '/'))) {
+    return NextResponse.next();
+  }
+
+  if (isSecretHeaderRoute(request.method, path)) {
     return NextResponse.next();
   }
 

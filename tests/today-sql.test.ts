@@ -105,7 +105,17 @@ describe('today SQL', () => {
   it('returns an empty list on an empty database', async () => {
     const data = await getTodayTasks(TODAY);
     expect(data).toMatchObject({ today: TODAY, salesAvailable: true, contactsAvailable: true, tasks: [], hidden: [], hiddenCount: 0, totalScore: 0 });
-    expect(data.stats).toEqual({ days: 30, withinDays: 14, calls: 0, snoozes: 0, customersCalled: 0, customersOrdered: 0, revenue: 0 });
+    // v2 added `worked` (the "What worked" table): empty on an empty database
+    expect(data.stats).toEqual({
+      days: 30,
+      withinDays: 14,
+      calls: 0,
+      snoozes: 0,
+      customersCalled: 0,
+      customersOrdered: 0,
+      revenue: 0,
+      worked: { byOutcome: [], byReason: [], byPerson: [] },
+    });
   });
 
   it('stats count calls without snoozes, and snoozes on their own', async () => {

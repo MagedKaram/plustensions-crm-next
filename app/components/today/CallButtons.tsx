@@ -1,24 +1,145 @@
 'use client';
 
-// The call log buttons: Ordered, Will order, Talked, No answer, Not interested and Snooze (with a day), plus
-// an optional note. TodayList keeps a logged salon in its place as "Logged. Undo" for TODAY_RULES.undoMinutes
-// minutes (the server list no longer has it); CustomerCallForm does the same on a customer page.
+// The call log buttons: Ordered, Will order, Talked, Sent a message, No answer, Not interested and Snooze (with
+// a day), plus an optional note, and above them the message buttons (E-mail, WhatsApp, Copy message) with the
+// "Log: Sent a message" hint. TodayList keeps a logged salon in its place as "Logged. Undo" for
+// TODAY_RULES.undoMinutes minutes (the server list no longer has it); CustomerCallForm does the same on a
+// customer page.
 
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState, useTransition, type ReactNode } from 'react';
 import { logContactAction, undoContactAction, type LogContactResult } from '@/app/today/actions';
 import { CONTACT_OUTCOME_LABELS, TODAY_EMPTY_TEXT, TODAY_RULES, snoozeError, snoozeRange, type ContactOutcome } from '@/lib/today-logic';
-import { dayText, loggedText, OUTCOME_BUTTONS } from './format';
+import {
+  dayText,
+  loggedText,
+  messageHintText,
+  NO_MESSAGE_ADDRESS_TEXT,
+  OUTCOME_BUTTONS,
+  type MessageChannel,
+  type MessageLinks,
+} from './format';
 
 export type LoggedCall = Extract<LogContactResult, { ok: true }>;
 
 const failed = (caught: unknown, fallback: string) => (caught instanceof Error && caught.message ? caught.message : fallback);
+
+/**
+ * E-mail / WhatsApp / Copy message for one salon, with the prefilled Dutch message. Opening a link or copying
+ * logs nothing: afterwards a one-line hint offers "Log: Sent a message" (onLog), when the user may log calls.
+ * Copy uses the clipboard; where that is blocked (no permission, not https) the message is shown selected in
+ * a text box to copy by hand.
+ */
+export function MessageButtons({
+  links,
+  customerName,
+  onLog,
+  logDisabled = false,
+  logBusy = false,
+  logError = null,
+}: {
+  links: MessageLinks;
+  customerName: string;
+  /** Logs the outcome "Sent a message". Absent: no hint button (the user cannot log calls). */
+  onLog?: () => void;
+  logDisabled?: boolean;
+  logBusy?: boolean;
+  /** Why "Log: Sent a message" failed (e.g. database update 005 missing): shown right under that button. */
+  logError?: string | null;
+}) {
+  const id = useId();
+  const [channel, setChannel] = useState<MessageChannel | null>(null);
+  const [preview, setPreview] = useState(false);
+  // Bumped when copying fell back to "copy by hand": select the shown text again.
+  const [selectText, setSelectText] = useState(0);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+
+  // Copy by hand: select the text so Ctrl+C (or a long press) is all that is left.
+  useEffect(() => {
+    if (!selectText) return;
+    textRef.current?.focus();
+    textRef.current?.select();
+  }, [selectText]);
+
+  async function copy() {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('No clipboard');
+      await navigator.clipboard.writeText(links.body);
+      setChannel('copied');
+    } catch {
+      setChannel('copy_by_hand');
+      setPreview(true);
+      setSelectText((n) => n + 1);
+    }
+  }
+
+  const showText = preview;
+  return (
+    <div className="td-message" role="group" aria-label={`Send ${customerName} a message`}>
+      <div className="td-message-row">
+        <span className="td-message-label" aria-hidden="true">Message</span>
+        {links.mailto ? (
+          <a className="btn small ghost" href={links.mailto} aria-label={`E-mail ${customerName}`} onClick={() => setChannel('email')}>
+            E-mail
+          </a>
+        ) : null}
+        {links.whatsapp ? (
+          <a
+            className="btn small ghost"
+            href={links.whatsapp}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`WhatsApp ${customerName} (opens WhatsApp or a new tab)`}
+            onClick={() => setChannel('whatsapp')}
+          >
+            WhatsApp
+          </a>
+        ) : null}
+        <button type="button" className="btn small ghost" onClick={copy}>
+          Copy message
+        </button>
+        <button
+          type="button"
+          className="btn small quiet"
+          aria-expanded={showText}
+          aria-controls={`${id}-text`}
+          onClick={() => setPreview((open) => !open)}
+        >
+          {showText ? 'Hide message' : 'See message'}
+        </button>
+      </div>
+      {!links.mailto && !links.whatsapp ? <p className="sub td-message-none">{NO_MESSAGE_ADDRESS_TEXT}</p> : null}
+
+      {showText ? (
+        <div className="td-field td-message-text" id={`${id}-text`}>
+          <p className="td-message-subject">
+            <span className="muted">Subject:</span> {links.subject}
+          </p>
+          <label htmlFor={`${id}-body`}>Message</label>
+          <textarea id={`${id}-body`} ref={textRef} readOnly rows={Math.min(14, links.body.split('\n').length + 1)} value={links.body} />
+        </div>
+      ) : null}
+
+      {/* The live region stays in the page, so the hint is read out when it appears. */}
+      <div className={channel ? 'td-message-hint' : 'td-message-hint is-empty'}>
+        <span role="status" aria-live="polite">{channel ? messageHintText(channel, Boolean(onLog)) : ''}</span>
+        {channel && onLog ? (
+          <button type="button" className="btn small" disabled={logDisabled} aria-busy={logBusy} onClick={onLog}>
+            Log: {CONTACT_OUTCOME_LABELS.messaged}
+          </button>
+        ) : null}
+      </div>
+      {logError && onLog ? <p className="td-error td-message-error" role="alert">{logError}</p> : null}
+    </div>
+  );
+}
 
 export function OutcomeButtons({
   customerKey,
   customerName,
   today,
   disabledText,
+  message = null,
   onLogged,
 }: {
   customerKey: string;
@@ -27,12 +148,16 @@ export function OutcomeButtons({
   today: string;
   /** When set, the buttons are disabled and this text says why. */
   disabledText?: string | null;
+  /** The message buttons (e-mail, WhatsApp, copy) shown above the outcome buttons, when given. */
+  message?: MessageLinks | null;
   onLogged: (call: LoggedCall) => void;
 }) {
   const id = useId();
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState<ContactOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The hint's "Log: Sent a message" failed: its error is shown under that button, not below the outcome buttons.
+  const [errorFromHint, setErrorFromHint] = useState(false);
   const [note, setNote] = useState('');
   const [noteOpen, setNoteOpen] = useState(false);
   const range = snoozeRange(today);
@@ -40,7 +165,8 @@ export function OutcomeButtons({
   const [snoozeDay, setSnoozeDay] = useState(range.defaultDay);
   const disabled = pending || Boolean(disabledText);
 
-  function submit(outcome: ContactOutcome) {
+  function submit(outcome: ContactOutcome, fromHint = false) {
+    setErrorFromHint(fromHint);
     if (outcome === 'snoozed') {
       const problem = snoozeError(snoozeDay, today);
       if (problem) {
@@ -77,6 +203,16 @@ export function OutcomeButtons({
 
   return (
     <div className="td-actions" role="group" aria-label={`Log the call with ${customerName}`}>
+      {message ? (
+        <MessageButtons
+          links={message}
+          customerName={customerName}
+          onLog={() => submit('messaged', true)}
+          logDisabled={disabled}
+          logBusy={busy === 'messaged'}
+          logError={errorFromHint ? error : null}
+        />
+      ) : null}
       <div className="td-buttons">
         {OUTCOME_BUTTONS.map((outcome) => (
           <button
@@ -154,7 +290,7 @@ export function OutcomeButtons({
       ) : null}
 
       {disabledText ? <p className="sub td-disabled">{disabledText}</p> : null}
-      {error ? <p className="td-error" role="alert">{error}</p> : null}
+      {error && !(errorFromHint && message) ? <p className="td-error" role="alert">{error}</p> : null}
     </div>
   );
 }
@@ -253,6 +389,8 @@ export type TodayListItem = {
   name: string;
   /** The card body, rendered on the server (TaskCard). */
   card: ReactNode;
+  /** The prefilled message and its links (messageLinks), for the E-mail / WhatsApp / Copy buttons. */
+  message?: MessageLinks | null;
 };
 
 type LoggedEntry = { key: string; name: string; index: number; call: LoggedCall; at: number };
@@ -343,12 +481,18 @@ export function TodayList({
                   }}
                 >
                   {row.item.card}
+                  {!canLog && row.item.message ? (
+                    <div className="td-actions">
+                      <MessageButtons links={row.item.message} customerName={row.item.name} />
+                    </div>
+                  ) : null}
                   {canLog ? (
                     <OutcomeButtons
                       customerKey={row.item.key}
                       customerName={row.item.name}
                       today={today}
                       disabledText={disabledText}
+                      message={row.item.message}
                       onLogged={(call) => {
                         setLogged((list) => [
                           ...list.filter((entry) => entry.key !== row.item.key),
@@ -388,6 +532,7 @@ export function CustomerCallForm({
   today,
   disabledText,
   label,
+  message = null,
 }: {
   customerKey: string;
   customerName: string;
@@ -395,13 +540,15 @@ export function CustomerCallForm({
   disabledText: string | null;
   /** Shown above the buttons when the page offers more than one sales customer ("For Salon X, C2"). */
   label?: string | null;
+  /** The message buttons of the salon's Today task, when it is on today's list. */
+  message?: MessageLinks | null;
 }) {
   const [logged, setLogged] = useState<Array<{ call: LoggedCall; at: number }>>([]);
-  const [message, setMessage] = useState('');
+  const [status, setStatus] = useState('');
   const formRef = useRef<HTMLDivElement>(null);
   return (
     <div className="td-customer-form" ref={formRef} tabIndex={-1} aria-label={label ?? undefined} role={label ? 'group' : undefined}>
-      <p className="visually-hidden" role="status" aria-live="polite">{message}</p>
+      <p className="visually-hidden" role="status" aria-live="polite">{status}</p>
       {label ? <p className="td-form-label">{label}</p> : null}
       {logged.map((entry) => (
         <LoggedNotice
@@ -412,7 +559,7 @@ export function CustomerCallForm({
           focusOnMount
           onUndone={() => {
             setLogged((list) => list.filter((other) => other.call.id !== entry.call.id));
-            setMessage(`Undone: ${CONTACT_OUTCOME_LABELS[entry.call.outcome]}.`);
+            setStatus(`Undone: ${CONTACT_OUTCOME_LABELS[entry.call.outcome]}.`);
             formRef.current?.focus();
           }}
         />
@@ -422,9 +569,10 @@ export function CustomerCallForm({
         customerName={customerName}
         today={today}
         disabledText={disabledText}
+        message={message}
         onLogged={(call) => {
           setLogged((list) => [{ call, at: Date.now() }, ...list]);
-          setMessage(loggedText(call.outcome, call.hideUntil, today));
+          setStatus(loggedText(call.outcome, call.hideUntil, today));
         }}
       />
     </div>
